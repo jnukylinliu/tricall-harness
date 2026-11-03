@@ -125,6 +125,14 @@ class TokenUsage:
         )
 
 
+@dataclass(frozen=True)
+class ModelCompletion:
+    """Provider-neutral model reply; used by ChatModel and concrete adapters."""
+
+    text: str
+    usage: TokenUsage = field(default_factory=TokenUsage)
+
+
 T = TypeVar("T")
 
 

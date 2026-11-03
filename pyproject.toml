@@ -28,4 +28,4 @@ dependencies = []
 where = ["src"]
 
 [tool.setuptools.package-data]
-tricall_harness = ["py.typed"]
+tricall_harness = ["py.typed", "prompts/*.md"]

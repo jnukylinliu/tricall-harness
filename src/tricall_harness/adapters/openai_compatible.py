@@ -6,18 +6,11 @@ provider compatibility before using it in a production application.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
 from typing import Any, Sequence
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from ..models import TokenUsage
-
-
-@dataclass(frozen=True)
-class ModelCompletion:
-    text: str
-    usage: TokenUsage = field(default_factory=TokenUsage)
+from ..core.models import ModelCompletion, TokenUsage
 
 
 class OpenAICompatibleChatModel:

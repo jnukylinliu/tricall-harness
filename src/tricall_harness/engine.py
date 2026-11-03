@@ -6,17 +6,17 @@ import uuid
 from collections.abc import Sequence
 from typing import Any, Callable, Iterable, TypeVar
 
-from .errors import ContractError, PhaseExecutionError
-from .models import (
+from .core.errors import ContractError, PhaseExecutionError
+from .core.models import (
     AgentRequest, ChatMessage, Evaluation, PhaseResponse, RunResult, StepProposal,
     StepOutcome, TokenUsage,
 )
-from .policies import HarnessConfig
-from .ports import Answerer, Evaluator, Planner
-from .registry import CapabilityRegistry
-from .replanner import Admission, PythonReplanner
-from .runtime import RuntimeExecutor
-from .trace import TraceRecorder
+from .control.policies import HarnessConfig
+from .core.ports import Answerer, Evaluator, Planner
+from .capabilities.registry import CapabilityRegistry
+from .control.admission import Admission, PythonReplanner
+from .runtime.executor import RuntimeExecutor
+from .core.trace import TraceRecorder
 
 T = TypeVar("T")
 

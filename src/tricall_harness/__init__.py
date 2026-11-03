@@ -1,14 +1,16 @@
 """TriCall Harness — A boundary-based Harness philosophy."""
-from .context import CompactContextBuilder, ContextLimits
+from .core.context import CompactContextBuilder, ContextLimits
 from .engine import TriCallHarness
-from .errors import ContractError, PhaseExecutionError, TriCallError
-from .models import (
+from .core.errors import ContractError, PhaseExecutionError, TriCallError
+from .core.models import (
     AgentRequest, CapabilitySpec, ChatMessage, Evaluation, PhaseResponse, PlanStep,
     RunResult, StepOutcome, StepProposal, TokenUsage, TraceEvent,
 )
-from .phases import PromptAnswerer, PromptEvaluator, PromptPlanner
-from .policies import HarnessConfig, RetryPolicy
-from .registry import CapabilityRegistry
+from .planner import PromptPlanner
+from .evaluator import PromptEvaluator
+from .answer import PromptAnswerer
+from .control.policies import HarnessConfig, RetryPolicy
+from .capabilities.registry import CapabilityRegistry
 
 __all__ = [
     "AgentRequest", "CapabilityRegistry", "CapabilitySpec", "ChatMessage",

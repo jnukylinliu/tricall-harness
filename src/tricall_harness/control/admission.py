@@ -6,8 +6,8 @@ import json
 from dataclasses import dataclass
 from typing import Iterable, Sequence
 
-from .models import PlanStep, StepProposal
-from .registry import CapabilityRegistry
+from ..core.models import PlanStep, StepProposal
+from ..capabilities.registry import CapabilityRegistry
 
 
 def _signature(proposal: StepProposal) -> str:

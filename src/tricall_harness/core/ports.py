@@ -4,8 +4,16 @@ from __future__ import annotations
 from typing import Protocol, Sequence
 
 from .models import (
-    AgentRequest, CapabilitySpec, Evaluation, PhaseResponse, StepOutcome, StepProposal,
+    AgentRequest, CapabilitySpec, Evaluation, ModelCompletion, PhaseResponse, StepOutcome, StepProposal,
 )
+
+
+class ChatModel(Protocol):
+    """Provider-independent interface for the three model-driven phases."""
+
+    def complete(
+        self, messages: Sequence[dict[str, str]], *, json_object: bool = False,
+    ) -> ModelCompletion: ...
 
 
 class Planner(Protocol):

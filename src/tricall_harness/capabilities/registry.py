@@ -4,8 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable
 
-from .errors import ContractError
-from .models import CapabilitySpec, StepKind, StepProposal
+from ..core.errors import ContractError
+from ..core.models import CapabilitySpec, StepKind, StepProposal
 
 
 @dataclass(frozen=True)
