@@ -1,94 +1,65 @@
 # TriCall Harness — Development Roadmap
 
-> Planning baseline: 2026-11-03. This is a sequence of proposed engineering work, **not** a release promise. Implementation facts, approved design principles, and unverified hypotheses are distinguished below.
+> Baseline: 2026-11-04. Checked items describe implemented work or specifically identified observations. Unchecked items are proposed next work, not release commitments.
 
-## Project objective
+## Objective
 
-Provide a reusable, domain-agnostic Python Harness for developers who already know **which professional problems their applications should solve and how their Domain Tools/Skills work**. TriCall places LLM reasoning in semantic planning, post-execution evidence assessment, and final language generation; Python retains deterministic execution control.
+**A foundational design philosophy for general-purpose Agent Harnesses.**
 
-The goal is not a fixed number of model calls, generalized autonomous actions, or the largest possible graph of abstractions. Complex Domain analysis must remain possible without continuously expanding the Harness core.
+The reference implementation provides reusable semantic roles and deterministic control, so application developers can concentrate on Domain capabilities, data, professional rules and permissions. Domain complexity can grow inside clear capability interfaces without requiring every application to redesign its Harness.
 
-## A. Implemented foundation (as of the modular refactor)
+## A. Implemented foundation
 
-- [x] Independent Python package `tricall-harness`, Python 3.10+, without SentimentX or business-service dependencies.
-- [x] Public `TriCallHarness` Engine and injectable Planner, Evaluator, Answerer protocols.
-- [x] LLM-first default `PromptPlanner`, post-execution `PromptEvaluator`, evidence-grounded `PromptAnswerer`.
-- [x] Python admission / Replanner, assigned step IDs, allowed Scope Catalog, signature checks where inspectable, duplication rejection and step budgets.
-- [x] Sequential read-only Runtime, restricted retry and error-type reporting.
-- [x] Per-instance Tool / Skill / Retriever registration.
-- [x] Deterministic bounded Context, structured Trace, optional provider-reported Token Usage.
-- [x] Modularized source tree: `core/`, `planner/`, `control/`, `runtime/`, `capabilities/`, `evaluator/`, `answer/`, `prompts/`, `adapters/`, with orchestration in root `engine.py`.
-- [x] Planner/Evaluator/Answer default system prompts split into packaged `.md` resources and loaded using `importlib.resources`.
-- [x] Existing scripted offline demo, optional minimal live-model demo, unit tests and GitHub Actions CI configuration.
-- [x] User-reported Windows check on 2026-11-03: editable install, **26/26 unit tests**, offline two-step demo and reading bundled Planner prompt passed.
+- [x] Modular, standard-library-only Core with public APIs and packaged framework prompts.
+- [x] Planner semantic proposals; Python admission, trusted IDs, budgets and sequential execution; Evaluator review and optional supplemental proposals; grounded Answer.
+- [x] Domain Prompt injection in all three default phase classes, preserving the optional positional context argument.
+- [x] Bounded history and actual admitted arguments/output evidence, including `StepOutcome.arguments`.
+- [x] Explicit side-effect opt-in with scope filtering at Catalog, Admission and Runtime; non-read-only calls are not automatically retried.
+- [x] Retail Inventory v1 with fixed synthetic data, reviewed cases, professional calculation Skill and scripted/live entry points.
+- [x] Excel Agent v0.2 with English free-form tasks, process-local interaction, selected-file permissions and versioned outputs.
+- [x] Existing Core and Example suite totaling 125 tests.
+- [x] `MANIFEST.in` includes Examples and fixtures needed to run the tests from a source distribution.
+- [x] Installation and independent-app instructions in [Installation](INSTALLATION.md), with source and wheel usage distinguished.
 
-**Limit of verification:** The 26 tests and offline demo are primarily Core/contract regressions. The scripted demo makes no LLM API calls; the existence of a live demo does not establish a real provider E2E pass. The refactor was validated locally by the user but this document update is not itself a GitHub release or CI run.
+## B. Observed validation
 
-## B. Confirmed design principles (not all fully tested or embodied in APIs)
+| Observation | Scope |
+| --- | --- |
+| Earlier user-reported Windows full run | 125 tests passed; interpreter version not established by that record |
+| Linux / Python 3.12.14 | sdist → wheel, ordinary installation, 125 tests from repaired sdist, independent Retail |
+| Windows / Python 3.10.9 | ordinary wheel install, packaged resources/public API checks, independent Retail scripted replan and CLI |
+| Retail historical live runs | Several lookup/risk/stale/missing/compound/out-of-domain cases; the observed live replan case completed without a supplemental round |
+| Excel historical live runs | Batch reports, edits, formulas and process-local multi-turn work; some genuine supplemental execution observed |
 
-- **Planner first:** Let an LLM interpret ambiguous/compound user requests and choose/combine *existing authorized* capabilities instead of requiring fixed Python routing for every wording. Claims of superior accuracy need comparative measurement.
-- **Domain authority:** Professional data standards, calculations, thresholds, freshness definitions and quality criteria belong to Domain Tools/Skills/Prompts—not arbitrary LLM invention.
-- **Atomic skill interfaces:** Domain Skills may internally orchestrate complex professional methods without forcing each internal operation into a Harness DAG.
-- **Evaluator as post-execution quality insurance:** Evaluate actual evidence availability, freshness, consistency and sufficiency where Domain outputs support it. Missing-step detection is optional, not the sole point of the second LLM phase.
-- **Python authority:** Capability membership, read-only/scope constraints, argument admission, execution, retries, budgets, ID allocation, and replanning remain deterministic and auditable.
-- **Answer from evidence:** Unsupported, stale, inconsistent, or incomplete evidence must be disclosed, not replaced by model speculation.
-- **Core/Domain separation:** A new professional field should be integrated by replacing Domain capabilities/configuration, without rewriting the Engine.
+Scripted cases measure execution wiring. Small live samples do not establish general accuracy, comparative superiority or production readiness. The Windows 3.10.9 record is not a full 125-test result.
 
-## C. P0 — Make the framework usable and test its central claims
+Retain the known Excel free-form formula failure and Evaluator false-sufficiency observation. A later fresh-session repeat succeeded without Prompt changes; it does not erase the failure. Further Excel Prompt tuning and a Core business-quality veto are outside the current agreed work.
 
-### P0.1 — One executable professional-analysis example (first priority)
+## C. Immediate priority: a reviewable Alpha baseline
 
-- [ ] Add an **independent, synthetic Domain example** outside `src/tricall_harness/` (initial candidate: retail demand/inventory/replenishment analysis).
-- [ ] Supply a small number of trusted read-only data Tools and expert-authored analysis Skills with fully reproducible fictitious data.
-- [ ] Use the existing public API; do not change the Engine merely to accommodate the example.
-- [ ] Support real LLM questions via a configurable compatible provider; disclose that API calls may cost money.
-- [ ] Include direct lookups, implicit questions, compound multi-Skill queries, negated requests ("only show raw data"), and out-of-scope questions.
-- [ ] Print admitted/rejected steps, execution results, Evaluator `reason`, `sufficient`, answer, stop reason, phase/step timing and available Token Usage.
-- [ ] Include cases where Planner selects the correct Skill but executed data is marked stale, missing, contradictory, or unusable by the Domain.
-- [ ] Keep the existing offline demo as a deterministic Core regression, not the semantic capability showcase.
+- [x] Validate ordinary installation and a Domain application outside the repository.
+- [x] Reconcile root, architecture, contract and Example documentation with the implemented interfaces.
+- [ ] Review the exact Git diff and commit scope; runtime workspaces and private data must remain excluded.
+- [ ] Check the actual CI workflow against the full Example dependencies and intended Python matrix. Local results do not establish a CI pass.
+- [ ] Modernize deprecated license metadata/build-backend constraints as a focused packaging change; the existing configuration currently builds.
+- [ ] Choose a release/version and distribution process when explicitly preparing a release. Current `0.1.0a1` metadata does not imply publication.
+- [ ] Gather feedback from an additional developer following only the package and documentation.
 
-**Acceptance criterion:** A third-party developer can read, configure, run, and inspect a meaningful real-model example without editing `engine.py` or the core module implementations. The documented example must distinguish expected outputs from actually measured results.
+## D. Reliability and evaluation after concrete workloads
 
-### P0.2 — Evaluate Planner and Evaluator on reproducible scenarios
+- [ ] Expand reviewed semantic evaluation cases and record capability selection, parameter errors, evidence coverage, false sufficiency and unsupported answers.
+- [ ] Measure provider-reported usage and actual latency separately from scripted fixture values.
+- [ ] Compare with clearly scoped routing baselines where useful; do not equate every retrieval system with non-semantic routing.
+- [ ] Improve failure/timeout boundaries where real integrations expose a gap; synchronous handler cancellation remains limited.
+- [ ] Consider explicit refresh semantics for repeated same-argument reads; current within-run deduplication prevents treating an exact duplicate as a fresh step.
+- [ ] Consider richer capability input schemas or context selection only when they solve a demonstrated integration problem.
 
-- [ ] Build a small, reviewed problem set with expected capability selections and expected evidence-quality decisions.
-- [ ] Track tool/skill selection accuracy, required-capability recall, invalid-argument rate, unauthorized proposals, unsupported-answer rate, evidence coverage, evaluator anomaly detection and false positives.
-- [ ] Record latency and provider-reported tokens to make quality/cost trade-offs visible.
-- [ ] Compare with appropriately scoped baselines (e.g., fixed rules and similarity-only capability matching). Do **not** equate those baselines with all RAG/LLM systems.
-- [ ] Review failed cases before changing Core: determine whether cause lies in capability descriptions, Domain Skill behavior, data availability, prompting, model compatibility, or Harness contracts.
+Preserve Domain ownership of professional standards. No mandatory cross-domain business validator is planned for the current baseline.
 
-### P0.3 — Developer ergonomics informed by the example
+## E. Deferred capabilities
 
-- [ ] Offer an explicit, safe way to inject or override **Domain prompts** for Planner/Evaluator/Answerer while preserving framework response contracts and Python admission.
-- [ ] Improve capability semantic descriptions and consider planner-visible input JSON Schema with Python as final validator.
-- [ ] Improve Evaluator prompting/tests for quality review without adding a mandatory cross-domain `EvidenceRequirements` business-rule layer.
-- [ ] Provide a clear Quick Start that separates simple offline mechanics from real-model semantic behavior.
-- [ ] Test at least one substantively different professional Domain without changing the Engine to validate the generality claim.
+A simple-question fast path is not implemented or part of the current work: retain the three roles. Durable recovery, DAGs, multi-agent orchestration, asynchronous or parallel execution, distributed workers and hosted observability remain deferred unless a concrete application justifies them.
 
-## D. P1 — Reliability and observability after real workloads
+Registered side effects already exist behind host authorization. Arbitrary account actions, automatic Skill invention, cross-file transactions and general rollback require their own explicit design; the write flag does not provide them.
 
-- [ ] More informative phase/step Trace fields and compatible versioning for structured records; verify no unintended sensitive content leaks.
-- [ ] Reliable timeouts and fault boundaries, including explicit treatment of synchronous Tool cancellation limitations.
-- [ ] Explicit distinction between **retrying a failed call** and **refreshing stale data with an identical capability/arguments pair**, while respecting permissions and budgets.
-- [ ] Better status/error taxonomy and optional richer states (e.g., `pending`, `skipped`) where the execution model warrants it.
-- [ ] Optional, minimal Domain-provided data-quality metadata conventions, rather than duplicating professional thresholds in Core.
-- [ ] Reproducible failure injection, cross-Domain regression tests, package-install/wheel resource checks and provider E2E tests.
-- [ ] Replaceable Context selection and relevance-aware evidence budgets when real tests justify the complexity.
-
-## E. P2 — Optional, deliberately deferred
-
-- [ ] MCP adapters for registered read-only capabilities, where useful (not a replacement for Runtime contracts).
-- [ ] Optional Fast Path and cost-aware LLM invocation based on measured trade-offs.
-- [ ] Async or limited parallel execution where required by real I/O workloads.
-- [ ] Graph/DAG orchestration, Multi-Agent delegation, durable checkpoints, distributed queues and hosted observability UI **only if justified by a concrete use case**.
-- [ ] Arbitrary file modification, transactions, messaging, approval workflows and unrestricted actions are not current target capabilities.
-
-## Working discipline
-
-1. Review current Git status, relevant implementation, `docs/ARCHITECTURE.md` and `docs/CONTRACTS.md` before edits.
-2. Prefer **one small, verifiable change** at a time. Preserve public package-root imports and current behavior unless changing a contract intentionally.
-3. Add regression tests for boundary or behavior changes; run `python -m unittest discover -s tests -v` and `python examples/basic_demo.py`.
-4. Do not copy private SentimentX implementation, prompts, algorithms, secrets, datasets or Git history.
-5. Distinguish **implemented**, **designed**, **planned**, and **empirically verified** claims in both READMEs and docs.
-
-A more capable Domain does **not** automatically require a larger Harness core. Let real developer experience and evidence guide the next abstraction.
+See [Architecture](ARCHITECTURE.md), [Contracts](CONTRACTS.md) and [Contributing](../CONTRIBUTING.md) before proposing implementation changes.

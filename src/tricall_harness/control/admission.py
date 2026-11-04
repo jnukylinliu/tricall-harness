@@ -42,6 +42,7 @@ class PythonReplanner:
         self, proposals: Sequence[StepProposal], *,
         allowed_scopes: Iterable[str], seen: set[str],
         max_new_steps: int, next_step_id: int,
+        allow_side_effects: bool = False,
     ) -> Admission:
         steps: list[PlanStep] = []
         rejected: list[Rejection] = []
@@ -52,7 +53,10 @@ class PythonReplanner:
             if len(steps) >= max_new_steps:
                 rejected.append(Rejection(proposed.name, proposed.kind, "step_budget"))
                 continue
-            cap = self.registry.resolve(proposed.kind, proposed.name, allowed_scopes)
+            cap = self.registry.resolve(
+                proposed.kind, proposed.name, allowed_scopes,
+                allow_side_effects=allow_side_effects,
+            )
             if cap is None:
                 rejected.append(Rejection(proposed.name, proposed.kind, "not_in_allowed_catalog"))
                 continue

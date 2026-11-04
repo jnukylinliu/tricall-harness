@@ -15,13 +15,12 @@ class RegisteredCapability:
 
 
 class CapabilityRegistry:
-    """Only explicitly registered and scope-authorized read-only capabilities execute.
+    """Register trusted capabilities with explicit scope and effect metadata.
 
-    `scope='public'` is available to every run. Additional scopes must be
-    explicitly passed to TriCallHarness.run(allowed_scopes=...).
-
-    `read_only` is a developer declaration, not a sandbox. Register only
-    trusted handlers. Side-effecting handlers are blocked in this version.
+    Side-effecting capabilities are invisible and unresolvable by default.
+    Their availability requires an explicit per-run ``allow_side_effects=True``
+    plus the usual scope authorization. This is an execution gate, not a
+    filesystem sandbox or user identity/permission system.
     """
 
     def __init__(self) -> None:
@@ -76,19 +75,30 @@ class CapabilityRegistry:
     def _visible_scopes(allowed_scopes: Iterable[str]) -> frozenset[str]:
         return frozenset({"public", *allowed_scopes})
 
-    def catalog(self, allowed_scopes: Iterable[str] = ()) -> tuple[CapabilitySpec, ...]:
+    def catalog(
+        self, allowed_scopes: Iterable[str] = (), *,
+        allow_side_effects: bool = False,
+    ) -> tuple[CapabilitySpec, ...]:
+        """Catalog visible to the Planner for one authorized run."""
+        if type(allow_side_effects) is not bool:
+            raise ValueError("allow_side_effects must be a bool")
         allowed = self._visible_scopes(allowed_scopes)
         return tuple(sorted(
             (entry.spec for entry in self._entries.values()
-             if entry.spec.read_only and entry.spec.scope in allowed),
+             if entry.spec.scope in allowed
+             and (entry.spec.read_only or allow_side_effects)),
             key=lambda spec: (spec.kind, spec.name),
         ))
 
     def resolve(
-        self, kind: StepKind, name: str, allowed_scopes: Iterable[str] = ()
+        self, kind: StepKind, name: str, allowed_scopes: Iterable[str] = (), *,
+        allow_side_effects: bool = False,
     ) -> RegisteredCapability | None:
+        """Resolve only a capability permitted by scope and execution mode."""
+        if type(allow_side_effects) is not bool:
+            raise ValueError("allow_side_effects must be a bool")
         entry = self._entries.get((kind, name))
-        if entry is None or not entry.spec.read_only:
+        if entry is None or (not entry.spec.read_only and not allow_side_effects):
             return None
         if entry.spec.scope not in self._visible_scopes(allowed_scopes):
             return None

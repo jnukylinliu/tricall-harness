@@ -1,92 +1,95 @@
 # TriCall Harness — Development Instructions
 
-This file guides coding assistants (including Codex) and contributors who modify the independent **TriCall Harness** repository. Read the actual code and contracts before assuming an earlier file layout or an unimplemented capability exists.
+These instructions apply to coding assistants and contributors working on this independent repository. Read the actual files and contracts; the project has progressed beyond the initial read-only scaffold.
 
-## 1. Project identity and purpose
+## 1. Identity and purpose
 
-**TriCall Harness — A boundary-driven approach to AI agent harness design.**
+**A foundational design philosophy for general-purpose Agent Harnesses.**
 
-Build a reusable, domain-agnostic Python Harness for **predefined, professional analysis and bounded decision-support agents**. It should be approachable for developers without imposing a low ceiling on Domain task complexity.
+TriCall defines reusable responsibilities for semantic planning, deterministic execution control, post-execution evidence review, and evidence-grounded answers. The current Python package is a reference implementation. Domain developers supply professional capabilities and rules; approachability does not limit the complexity of those capabilities.
 
-Architecture principle:
+Preserve the separation between the reusable Harness and application-owned Tools, Skills, Retrievers, prompts, data, algorithms, and permissions. A Skill can contain complex internal processing behind a clear public interface.
 
-> **LLMs handle semantic uncertainty; Domain experts define professional intelligence; Python controls deterministic execution; an independent Evaluator reviews actual evidence before Answer.**
-
-Do not claim TriCall invented Agent Harness or prove that LLM planning outperforms all RAG approaches. Do not confuse semantic routing with retrieval evidence collection. Claims of quality, cost, or latency advantages require real, reproducible evaluation.
-
-This is an independent public project—not an extracted copy of **SentimentX**. Never import, copy, depend on, or publish SentimentX private code, data, prompts, business strategies, credentials, system configurations, or Git history.
+Do not claim that TriCall invented Agent Harnesses or has demonstrated universal quality, cost, or latency superiority. This repository is independent of the private SentimentX application. Do not import or publish its private code, prompts, data, credentials, configurations, strategies, or Git history.
 
 ## 2. Current module organization
 
-Use the **modularized** layout; do not recreate old top-level files such as `phases.py`, `registry.py`, `replanner.py`, `runtime.py`, `models.py`, or `context.py` beneath the package root.
-
-| Directory/file | Responsibility |
+| Location | Responsibility |
 | --- | --- |
-| `src/tricall_harness/engine.py` | Top-level lifecycle, phase orchestration and stopping decisions; stays at package root |
-| `src/tricall_harness/core/` | Shared models, ports, errors, bounded Context, Trace and phase JSON parsing |
-| `src/tricall_harness/planner/` | First LLM semantic Planner |
-| `src/tricall_harness/evaluator/` | Second LLM post-execution evidence Evaluator |
-| `src/tricall_harness/answer/` | Third LLM grounded Answerer |
-| `src/tricall_harness/control/` | Python admission/Replanner and policies |
-| `src/tricall_harness/runtime/` | Sequential execution of admitted handlers |
-| `src/tricall_harness/capabilities/` | Per-instance Registry, allowed Catalog, Scope filtering |
-| `src/tricall_harness/prompts/` | Packaged default `planner.md`, `evaluator.md`, `answer.md` and loader |
-| `src/tricall_harness/adapters/` | Optional model-provider adapters |
-| `examples/` | Domain demonstrations with simulated or explicitly authorized data |
-| `tests/` | Offline regressions and structural/package behavior tests |
-| `docs/` | Architecture, contracts, roadmap and setup instructions |
+| `src/tricall_harness/engine.py` | Main run lifecycle and orchestration; remains at package root |
+| `src/tricall_harness/core/` | Shared models, protocols, errors, Context, Trace and phase JSON parsing |
+| `planner/`, `evaluator/`, `answer/` | Three semantic phase implementations |
+| `control/` | Python admission/Replanner, budgets and retry policies |
+| `runtime/` | Sequential execution and real outcomes |
+| `capabilities/` | Registry, authorized Catalog, scope and effect filtering |
+| `prompts/` | Packaged framework prompts and composition with Domain instructions |
+| `adapters/` | Optional provider adapter |
+| `examples/retail_inventory/` | Retail v1, fixed synthetic data and Domain rules |
+| `examples/excel_agent/` | Excel v0.2, English tasks, authorized files and process-local interaction |
+| `tests/` | Nine files containing the current 125 offline tests |
+| `docs/` | Architecture, contracts, installation, roadmap and repository guidance |
+| `MANIFEST.in` | Include Examples, fixtures and tests in source distributions |
 
-Keep the public package-root imports (`from tricall_harness import ...`) and tested adapter exports stable. Moving an internal module is **not** permission to change API semantics. Prefer adding the smallest necessary change to the correct existing component over creating decorative empty packages.
+The term “Core” in design discussion usually refers to the whole `tricall_harness` package. Its `core/` directory is one shared-infrastructure subpackage. Do not restore the former flat modules or move `engine.py` under `core/`. Preserve the package-root and adapter public imports.
 
-## 3. Non-negotiable responsibility boundaries
+Third-party applications may live in their own repositories. `examples/` is a demonstration location, not an installation or application-layout requirement.
 
-1. Preserve **Planner (LLM) → Plan Admission (Python) → Runtime (Python) → Evaluator (LLM) → [legal Replanner (Python) → Runtime → Evaluator] → Answer (LLM)**.
-2. The three semantic roles do **not** imply exactly three API calls. Evaluator may run again after legal supplemental execution; Replanner is Python, not a fourth LLM stage.
-3. **Planner** interprets diverse/compound user intent and selects or combines **existing authorized** capabilities. It must not execute, create new Tool/Skill/Retriever implementations, invent Domain algorithms, assign trusted IDs, or fabricate live facts.
-4. **Plan Admission / Python Replanner** validates registration, allowed Scope, `read_only`, signature/arguments where inspectable, deduplication and budgets. Python assigns `step_id`. Replanner may only admit new lawful proposals and must not become an open-ended LLM planning loop.
-5. **Runtime** executes only admitted steps, handles failures and bounded retry, and records actual StepOutcome. Never make it a semantic router or Domain calculation engine.
-6. **Domain Tools/Skills** own professional calculations, data standards, time windows, quality gates and professional rules. A Skill may encapsulate internal complexity while remaining atomic at its Harness interface; do not force Domain internals into a mandatory Graph.
-7. **Evaluator** reviews executed evidence and sufficiency, including visible freshness/consistency/quality constraints when Domain returns them. It does not invent professional thresholds or prove hidden algorithms. Missing-step recovery is optional, not its only value.
-8. **Answerer** must ground conclusions in actual execution and clearly report missing/insufficient evidence. An answer string does not imply `result.sufficient`.
-9. Scope is a local allowlist and `read_only=True` is a developer assertion—not a security sandbox, user authentication, or guarantee against side effects.
-10. Maintain the minimal no-API-key offline path. Do not introduce Django, Redis, SQLite, private APIs, proprietary Domain code, or provider SDKs as mandatory Core dependencies.
+## 3. Responsibility boundaries
 
-## 4. Prompt management
+1. Preserve Planner → Python admission → Runtime → Evaluator → optional Python admission/Runtime/Evaluator rounds → Answer.
+2. Retain all three semantic roles in the current implementation. There is no simple-question bypass. Normally completed runs call Planner and Answer once; Evaluator may run repeatedly. Phase failures can interrupt the run.
+3. Planner interprets intent and proposes existing authorized capabilities. Python allocates trusted step IDs and decides which proposals may execute.
+4. Evaluator assesses actual evidence under Domain instructions, including visible input arguments, history and outcomes. It may propose registered follow-up steps after learning new information; follow-up execution does not necessarily mean the first plan was wrong.
+5. Python Replanner performs admission, deduplication and budget control. It does not call an additional planning model or invent business methods.
+6. Domain authors define calculations, freshness criteria, professional standards, file permissions and completion requirements. Do not add a Core business-quality veto or universal Evidence Validator to replace the Domain-constrained Evaluator.
+7. Runtime records execution outcomes. `status="completed"` means the handler returned a JSON-compatible result; the result may still report a Domain failure or partial success.
+8. Answer uses executed evidence and stop state. `RunResult.sufficient` describes the evaluator-driven stopping outcome, not a correctness proof.
+9. Keep the standard-library-only Core and the no-API-key offline path. Excel dependencies belong to the Example.
 
-Default prompts live in `src/tricall_harness/prompts/{planner,evaluator,answer}.md` and are read using `importlib.resources` via the package loader. The `.md` files are package data, so preserve packaging in `pyproject.toml` and keep tests for resource availability from an installed distribution.
+## 4. Prompts, history and effects: implemented contracts
 
-- Do not move long system Prompt text back into Python phase implementations.
-- Do not silently change domain-independent role instructions while performing structural refactors.
-- Keep each Prompt's JSON contract consistent with `core/phase_json.py`, `core/models.py`, and `docs/CONTRACTS.md`.
-- Distinguish **Framework Prompt** (stage duties and output contract) from **Domain Prompt** (supported professional questions and quality rules).
-- Default constructors do **not yet** offer a first-class Domain Prompt injection parameter. Custom phases may be injected via `core/ports.py`; a convenient injection API is planned, **not currently implemented**.
-- Do not treat Prompt wording as a security boundary; Python must enforce executable permissions and argument admission.
+- `PromptPlanner`, `PromptEvaluator` and `PromptAnswerer` accept `domain_prompt=...`. This keyword-only option preserves the earlier optional positional `context` argument.
+- Framework prompts remain packaged Markdown resources. Domain prompts specialize professional scope and evaluation rules; they do not override Python permissions or phase response contracts.
+- `StepOutcome.arguments` records admitted step inputs. Evaluator receives bounded history and actual input/output evidence.
+- `TriCallHarness.run(..., allow_side_effects=False)` disables non-read-only capabilities by default. Write handlers must declare `read_only=False`; do not mislabel them to gain access.
+- A non-public write capability needs both its exact scope in `allowed_scopes` and `allow_side_effects=True`. `public` remains visible under the existing scope semantics, so use a dedicated scope for application writes.
+- Catalog, Admission and Runtime apply the effect gate. Side-effecting calls do not automatically retry. There is no generic rollback, cross-file transaction, identity service or operating-system sandbox.
+- Host applications grant permissions. Model output cannot enable the host's write flag or authorize additional files.
+- The Excel Domain creates versioned copies and reports saved files, including saves that preceded a later model failure. Formula text writing does not provide arbitrary Excel recalculation.
 
-## 5. Workflow for all changes
+Use [Contracts](docs/CONTRACTS.md) for exact signatures, JSON payloads, budgets and stopping precedence.
 
-1. Review the user's actual project files, `git status`, `docs/ARCHITECTURE.md`, `docs/CONTRACTS.md`, and the relevant source/tests before changing behavior.
-2. Separate **implemented facts** from **design decisions**, **planned APIs**, and **unverified hypotheses**. Do not write planned work into READMEs as shipped functionality.
-3. Plan first, then make one focused, testable change. Avoid unrelated reformatting, major redesigns, or Graph/Multi-Agent abstractions without evidence.
-4. Add/update a regression test for each contract or behavior change. For pure documentation updates, validate links, names, and code examples against the current package.
-5. On an installed source checkout run:
+## 5. Workflow
+
+1. Inspect the actual Git state, relevant code, [Architecture](docs/ARCHITECTURE.md) and contracts before behavior changes. User-supplied local modifications are not automatically part of a remote commit.
+2. Keep changes focused. Separate implemented behavior, observed verification, known failures and planned work.
+3. For code/contract changes, add meaningful regression coverage and run the affected tests. For the complete current suite, use the same interpreter throughout:
 
    ```bash
    python -m pip install -e .
+   python -m pip install -r examples/excel_agent/requirements.txt
    python -m unittest discover -s tests -v
    python examples/basic_demo.py
    ```
 
-6. For Prompt/packaging changes additionally check that the three `.md` resources load using `importlib.resources`, including from a built wheel where practicable.
-7. Review Git changes before staging. Do not commit `.venv`, `__pycache__`, `.egg-info`, `.env`, tokens, raw production Trace, customer data, or unrelated files.
-8. If a change alters architecture, contracts, exposed interfaces, or development priorities, update **README.md**, **README.zh-CN.md**, **docs/ARCHITECTURE.md**, **docs/CONTRACTS.md** if affected, **docs/ROADMAP.md**, **CHANGELOG.md**, and this document as applicable.
-9. Do not create or push commits unless explicitly requested; passing tests is not equivalent to a release.
+4. For documentation-only changes, validate paths, links, signatures and executable examples. Do not claim a new full regression run unless it was executed.
+5. For packaging changes, check built wheel resources and source-distribution completeness. Follow [Installation](docs/INSTALLATION.md); Examples stay outside the wheel but are included in the sdist for tests.
+6. Keep `excel_workspace/`, virtual environments, caches, generated build output, keys, private workbooks and production traces out of commits. Preserve the existing ignore rules.
+7. Update both root READMEs, Architecture, Contracts, Roadmap, Changelog and these instructions when their facts change. Update Example documentation when its verification status changes.
+8. Inspect the staged diff before any requested commit. Do not create commits, push, create releases or publish packages unless the user requests that action.
 
-## 6. Current verification and immediate priority
+## 6. Current verification and decisions
 
-Reported Windows local verification on **2026-11-03**: editable package install, **26 unit tests passed**, offline two-step demonstration, and packaged Planner Prompt loaded. This does **not** establish real-model E2E accuracy or general production readiness.
+The current records distinguish:
 
-The next intended milestone is a **self-contained, synthetic professional-analysis Example** using a real LLM, without touching private SentimentX. Cover complex implicit/compound queries, rejected unsupported capability requests, and Evaluator review when Domain evidence is stale, missing, conflicting, or insufficient. Use test failures to guide later Prompt injection, Catalog/schema improvements and quality evaluations.
+- An earlier user-reported Windows run: all 125 tests passed; its interpreter version was not established by that record.
+- Linux / Python 3.12.14: sdist-to-wheel build, ordinary install, all 125 tests from the repaired sdist, and independent Retail verification passed.
+- Windows / Python 3.10.9: ordinary wheel installation and independent Retail verification/CLI passed. This was not a complete 125-test run on that interpreter.
+- Historical real-model runs covered several Retail and Excel tasks. They are functional observations, not statistical accuracy measurements.
+- A free-form Excel formula task once used the wrong column and Evaluator incorrectly marked it sufficient. A fresh-session repeat without Prompt changes succeeded. Retain both observations. The user has deferred further Excel Prompt tuning and Core changes for this issue.
 
-## 7. Deferred or excluded by default
+The next work is documentation/metadata consistency and deliberate preparation of a reviewed Alpha baseline. Package version `0.1.0a1` does not by itself imply a published release or committed working tree.
 
-Do not add durable checkpoints, automatic Skill invention, arbitrary file or account modifications, trading/payment/messaging actions, distributed workers, broad Graph/DAG execution, complex parallel scheduling, hosted monitoring services, or a mandatory Core-level professional rules engine simply to enlarge the architecture. Only reconsider such features with a concrete use case, explicit safety/authorization contract and tests.
+## 7. Deferred work
+
+Full capability input schemas, explicit same-argument refresh semantics, additional execution fault boundaries, richer context selection and optional concurrency require concrete use cases. Fast paths, durable recovery, DAGs, multi-agent orchestration and distributed infrastructure remain deferred. Avoid adding new abstractions solely to increase the framework's feature count.

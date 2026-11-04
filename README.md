@@ -1,190 +1,149 @@
 # TriCall Harness
 
-**A boundary-driven approach to AI agent harness design.**
+**A foundational design philosophy for general-purpose Agent Harnesses.**
 
-[简体中文](README.zh-CN.md) · [Architecture](docs/ARCHITECTURE.md) · [Contracts](docs/CONTRACTS.md) · [Roadmap](docs/ROADMAP.md)
+[简体中文](README.zh-CN.md) · [Installation](docs/INSTALLATION.md) · [Architecture](docs/ARCHITECTURE.md) · [Contracts](docs/CONTRACTS.md) · [Roadmap](docs/ROADMAP.md)
 
-TriCall Harness is an **independent, reusable Python Agent Harness** for applications with *predefined, expert-designed domain capabilities*. Its primary use cases are professional data analysis, evidence-based reasoning, and bounded decision support—not unrestricted autonomous actions or arbitrary code execution.
+This repository provides a reusable, domain-independent Python implementation. Application developers supply trusted Tools, Skills, Retrievers, data sources, algorithms, and professional criteria; the Harness supplies the shared execution lifecycle.
 
-Its design principle is:
+> **LLMs handle semantic uncertainty; Domain experts define professional intelligence; Python controls execution; an independent Evaluator reviews actual evidence before Answer.**
 
-> **Use LLMs for semantic uncertainty, domain experts for professional intelligence, Python for deterministic control, and independent evaluation to examine actual evidence before answering.**
+**Status:** Early alpha. `0.1.0a1` remains an unpublished packaging version. The working-tree implementation and validation described here do not constitute a new release or establish production quality.
 
-TriCall does not claim to have invented the Agent Harness, the plan–execute–evaluate pattern, or LLM-based routing. It makes a deliberate architectural choice about **where to use LLM reasoning and where not to**. The goal is to let domain developers concentrate on Tools, Skills, Prompts, data sources, and professional rules without repeatedly building their own orchestration loop.
+## 1. Three roles, with evidence after execution
 
-**Status:** Early alpha (`0.1.0a1`). The modular directory layout and separately packaged default phase prompts are implemented. Meaningful real-model, multi-domain, and comparative accuracy evaluations remain to be performed.
-
-## 1. What makes TriCall different in design
-
-- **LLM-first semantic Planner:** Understand varied, implicit, or compound requests; select and combine **existing, authorized** Tools, Skills, and Retrievers. It is not merely a fixed `if/else` or keyword router. LLM planning is an architectural choice, **not yet a proven accuracy advantage** over other methods.
-- **Expert-defined domain intelligence:** Developers specify the supported problem space, data freshness requirements, algorithms, measurement windows, quality rules, and professional conclusions. A Skill can have complex internal logic while remaining one clear callable capability to the Harness.
-- **Deterministic Python control:** Python validates the plan against registered capabilities, scopes, handler signatures, duplicate detection, and budgets. Python assigns trusted step IDs, executes handlers, and controls retries and replanning.
-- **Post-execution Evaluator:** Unlike a Planner, an Evaluator can inspect the actual execution evidence. Its intended role includes examining freshness, consistency, usability, and sufficiency against *domain-provided* facts and criteria—not simply looking for missing tools. It can suggest only authorized additional steps, which Python must admit.
-- **Evidence-grounded Answer:** The final LLM phase is instructed to use executed evidence and communicate gaps. A model's `sufficient=True` is **not a mathematical guarantee** of correctness.
-
-Retrieval and RAG are compatible with this design: a registered Retriever can supply evidence. The useful comparison is between different **capability-selection strategies**, rather than a claim that every RAG system lacks semantic reasoning.
-
-## 2. Execution model
-
-```text
-User question + recent history
-                │
-                ▼
-       Planner (LLM)              Interpret intent; propose existing capabilities
-                │
-                ▼
-   Plan Admission (Python)        Validate catalog, scope, arguments, duplicates, budgets
-                │
-                ▼
-       Runtime (Python)           Execute trusted, registered read-only capabilities
-                │
-                ▼
-      Evaluator (LLM)             Inspect actual results and evidence sufficiency
-          ┌─────┴────────────────────────────┐
-          │ sufficient                       │ insufficient
-          ▼                                  ▼
-      Answer (LLM)               Additional authorized steps proposed?
-          │                         │ yes                │ no / limit
-          │                         ▼                    │
-          │                 Replanner (Python)             │
-          │                         │ validated           │
-          │                         └──► Runtime ─────────┤
-          │                                              ▼
-          └─────────────────────────────────────► Answer (LLM)
-                                                        │
-                                                        ▼
-                                                 RunResult + Trace
+```mermaid
+flowchart TD
+    P["Planner (LLM)"] --> C["PythonReplanner: admission"]
+    C --> R["Runtime: registered handlers"]
+    R --> E["Evaluator (LLM)"]
+    E -->|Additional proposals| C
+    E -->|Finish| A["Answer (LLM)"]
 ```
 
-**Three semantic roles, not a fixed count of three API calls.** Normally Planner and Answer each run once while Evaluator runs after each execution round. A legal replan can cause another Evaluator call. The Python Replanner is not a fourth LLM stage.
+**There is no simple-question bypass.** A normally completed run retains all three semantic roles: Planner and Answer run once, and Evaluator runs after each execution round, including a round with no admitted steps. Three roles do not mean exactly three API calls.
 
-## 3. Current package layout
+- **Planner** interprets intent and selects or combines existing authorized capabilities. It does not invent handlers, business algorithms, facts, or trusted step IDs.
+- **PythonReplanner and Runtime** admit proposals, assign IDs, check scopes, arguments, duplicates and budgets, then execute sequentially. Replanner is Python admission, not another LLM planner.
+- **Evaluator** receives bounded recent history and actual execution evidence. `StepOutcome.arguments` preserves admitted inputs alongside status and output. Evaluator can propose additional steps using values returned by earlier execution; those proposals still pass Python admission. A `completed` handler is not automatically sufficient business evidence.
+- **Domain** owns data standards, algorithms, quality indicators and completion criteria. A Skill may contain complex internal fetching, calculations and validation while exposing one callable interface.
+- **Answer** uses executed evidence and reports gaps. Check `result.sufficient` and `result.stop_reason`, not just the answer text.
 
-```text
-src/tricall_harness/
-├── __init__.py                 Public package exports
-├── engine.py                   Top-level TriCallHarness orchestration
-├── py.typed
-├── core/
-│   ├── models.py               Shared typed data and responses
-│   ├── ports.py                LLM/phase protocols
-│   ├── errors.py               Typed framework errors
-│   ├── context.py              Bounded history, catalog, evidence projection
-│   ├── trace.py                Structured execution events
-│   └── phase_json.py           Shared strict phase-JSON parsing
-├── planner/llm_planner.py      First LLM phase: semantic planning
-├── evaluator/llm_evaluator.py Second LLM phase: evidence evaluation
-├── answer/llm_answerer.py     Third LLM phase: grounded response
-├── control/
-│   ├── admission.py            Python plan admission and replanning
-│   └── policies.py             Step/replan/retry policies
-├── runtime/executor.py        Sequential handler execution
-├── capabilities/registry.py  Per-instance capability registration and scope
-├── prompts/
-│   ├── planner.md              Packaged default phase prompts
-│   ├── evaluator.md
-│   └── answer.md
-└── adapters/
-    └── openai_compatible.py  Minimal HTTPS Chat Completions adapter
-```
+Retrievers can supply RAG evidence within this design. No general accuracy, cost, or latency advantage over other designs has been established.
 
-The subpackages also contain `__init__.py` files. The **Domain application lives outside** `src/tricall_harness/`; this library must not import domain-specific implementations.
+## 2. Current implementation and examples
 
-For full responsibilities, dependency boundaries, and what changed during the directory refactor, see [Architecture](docs/ARCHITECTURE.md).
+`PromptPlanner`, `PromptEvaluator`, and `PromptAnswerer` all support **`domain_prompt=`** today. Framework responsibilities and response contracts remain in three packaged Markdown resources; Domain instructions specialize the professional task. The wheel includes those resources and `py.typed`.
 
-## 4. Quick start — offline, no API key
+| Example | Implemented scope |
+| --- | --- |
+| [Retail v1](examples/retail_inventory/README.md) | Three read-only Tools and one stockout-risk Skill; frozen synthetic data, quality indicators, scripted and live cases, and supplemental execution. |
+| [Excel v0.2](examples/excel_agent/README.md) | Five read Tools and two write Skills over explicitly selected `.xlsx` files; free-form English `--question`, multi-turn `--interactive`, saved revisions and bounded history. Each task still uses the three roles. |
 
-Requires Python **3.10+**:
+`examples/` is a demonstration location, **not a required home for third-party applications**. Keep your Domain in your own project and depend on the installed package. See [Installation and independent application use](docs/INSTALLATION.md).
 
-```bash
+| Package area | Responsibility |
+| --- | --- |
+| `engine.py`, `core/` | Lifecycle, typed results, bounded Context, Trace and phase contracts |
+| `planner/`, `evaluator/`, `answer/` | The three default semantic phases |
+| `control/`, `runtime/`, `capabilities/` | Admission, policies, execution and capability registration |
+| `prompts/`, `adapters/` | Packaged framework prompts and optional model adapters |
+
+## 3. Quick start: offline
+
+Requires **Python 3.10+**. Run from the repository root. The complete **125-test suite requires both the package installation and the Excel requirements in the same Python environment**; `pip install -e .` alone does not install Excel dependencies.
+
+```powershell
 python -m pip install -e .
+python -m pip install -r examples/excel_agent/requirements.txt
 python examples/basic_demo.py
+python -m examples.retail_inventory.run --mode scripted --case replan --details
+python -m examples.excel_agent.run --init-demo
+python -m examples.excel_agent.run --mode scripted --case inspect --details
 python -m unittest discover -s tests -v
 ```
 
-The offline demo uses simulated weather data and scripted Planner/Evaluator/Answer implementations. It exercises real Python admission, execution, a validated extra step, and Trace generation. **It does not call an LLM and must not be used as evidence of semantic planning accuracy.**
+Core has no mandatory third-party runtime dependencies. The Excel requirements add `openpyxl` and `defusedxml`. Initialization copies synthetic inputs into `excel_workspace/input`; the shown `inspect` case reads them. For an explicitly authorized offline write demonstration, run:
 
-On the Windows development workstation, the modularized layout was reported to pass **26 unit tests** and the offline demo on **2026-11-03**; real-model E2E compatibility has not yet been verified.
-
-## 5. Use a real model with registered domain capabilities
-
-The existing package-level API remains simple despite the internal file reorganization:
-
-```python
-import os
-from tricall_harness import (
-    CapabilityRegistry, PromptAnswerer, PromptEvaluator,
-    PromptPlanner, TriCallHarness,
-)
-from tricall_harness.adapters import OpenAICompatibleChatModel
-
-
-def get_demo_inventory(product: str) -> dict:
-    # Fixed, simulated data; replace with your own trusted read-only handler.
-    return {"product": product, "stock": 12, "unit": "pcs"}
-
-
-registry = CapabilityRegistry()
-registry.register_tool(
-    "get_demo_inventory", get_demo_inventory,
-    description="Return simulated inventory for a product. Argument: product (string).",
-)
-
-model = OpenAICompatibleChatModel(
-    base_url=os.environ["TRICALL_BASE_URL"],
-    model=os.environ["TRICALL_MODEL"],
-    api_key=os.environ["TRICALL_API_KEY"],
-)
-harness = TriCallHarness(
-    planner=PromptPlanner(model),
-    evaluator=PromptEvaluator(model),
-    answerer=PromptAnswerer(model),
-    registry=registry,
-)
-result = harness.run("How many demo keyboards are in stock?")
-print(result.answer)
-print(result.stop_reason, result.sufficient)
-print(result.usage.total_tokens, result.duration_ms)
+```powershell
+python -m examples.excel_agent.run --mode scripted --case batch_report --allow-write --details
 ```
 
-This example needs a compatible model provider and incurs provider charges. The supplied adapter uses HTTPS Chat Completions and requests JSON-object responses in the planning/evaluation phases; **not all OpenAI-compatible providers implement the same JSON mode or usage fields**. See `examples/live_openai_compatible.py` for the original complete demonstration and `.env.example` for environment variable names. The library does not automatically read `.env` files.
+That command creates new workbook copies. The basic demo uses deterministic phase implementations; Retail and Excel scripted cases use fixed model replies with the real public phase classes. These exercises validate execution and integration, **not real-model language understanding or reasoning**.
 
-**Domain-specific Skills** are ordinary developer-provided Python functions registered using `register_skill(...)`. Their internal data fetching, calculations, and professional validity checks belong to the domain, not the generic runtime. Use `register_retriever(...)` for retrieval capabilities.
+## 4. Compose an application through the public API
 
-## 6. Default prompts vs. domain prompts
+This complete offline snippet uses the existing Retail Domain and can run from the checkout root after installation:
 
-The bundled framework prompts now live in:
+```python
+from tricall_harness import (
+    HarnessConfig, PromptAnswerer, PromptEvaluator, PromptPlanner, TriCallHarness,
+)
+from examples.retail_inventory.cases import CASES
+from examples.retail_inventory.domain import build_registry
+from examples.retail_inventory.prompts import (
+    ANSWER_PROMPT, EVALUATOR_PROMPT, PLANNER_PROMPT,
+)
+from examples.retail_inventory.run import ScriptedChatModel
 
-- `src/tricall_harness/prompts/planner.md`
-- `src/tricall_harness/prompts/evaluator.md`
-- `src/tricall_harness/prompts/answer.md`
+case = CASES["replan"]
+model = ScriptedChatModel(case.replies)
+harness = TriCallHarness(
+    planner=PromptPlanner(model, domain_prompt=PLANNER_PROMPT),
+    evaluator=PromptEvaluator(model, domain_prompt=EVALUATOR_PROMPT),
+    answerer=PromptAnswerer(model, domain_prompt=ANSWER_PROMPT),
+    registry=build_registry(),
+    config=HarnessConfig(max_replans=2, max_steps_per_round=5, max_total_steps=10),
+)
+result = harness.run(
+    case.question, history=(), allowed_scopes=(), allow_side_effects=False,
+)
+print([(step.name, step.arguments, step.status) for step in result.steps])
+print([(item.sufficient, item.reason) for item in result.evaluations])
+print(result.answer)
+print(result.sufficient, result.stop_reason)
+```
 
-They are loaded as package resources and included in the distribution. **Moving the prompts into files did not introduce configurable domain-prompt injection.** At present, the default `PromptPlanner`, `PromptEvaluator`, and `PromptAnswerer` use their packaged prompts; advanced users can inject their own phase implementations using the protocols in `core/ports.py`. A convenient, explicit domain-prompt extension interface is planned, not yet implemented.
+The registration methods `register_tool`, `register_skill` and `register_retriever` use `(name, handler, *, description, scope="public", read_only=True)`. The phase constructors accept `(model, context=None, *, domain_prompt=None)`. `history` takes `ChatMessage` objects. Domain prompts do not replace Python authorization or introduce a mandatory Core business-veto layer.
 
-Framework instructions describe phase responsibilities and response contracts; professional thresholds and algorithms remain owned by the Domain. The default Evaluator does **not** automatically calculate or enforce arbitrary domain freshness thresholds.
+For a separate application, replace the example imports with your own Domain modules. Wheel installation, resource verification and independent Retail usage are covered in [Installation](docs/INSTALLATION.md).
 
-## 7. Results, current safeguards, and limits
+## 5. Live models and English Excel tasks
 
-- `RunResult` exposes `answer`, `sufficient`, `stop_reason`, steps, evaluations, Trace, reported token usage, and duration. An answer string alone does not mean the run succeeded.
-- Capabilities must be registered, scope-authorized, and declared read-only to execute in this release. `read_only=True` is a developer assertion **not** a sandbox or security proof.
-- Steps execute sequentially; retries are limited to declared read-only capabilities and configured exception types. The runtime cannot forcibly interrupt an arbitrary synchronous handler.
-- Current catalog entries use descriptions; a complete planner-visible input JSON Schema is **not yet provided**. Admission checks function signatures when inspectable.
-- Context uses deterministic character limits and truncation, not semantic evidence ranking or LLM summarization.
-- Default Trace metadata omits raw question/arguments/outputs; `RunResult.to_dict()` includes actual outputs and may contain sensitive business data.
-- Production-grade timeout/cancellation, durable recovery, parallel execution, arbitrary write operations, complex multi-agent graphs, and broad empirical quality validation are not shipped in this version.
+Reuse the configured `TRICALL_API_KEY`, `TRICALL_BASE_URL` and `TRICALL_MODEL` environment variables. The optional `OpenAICompatibleChatModel` adapter expects HTTPS Chat Completions and requests JSON-object responses for Planner and Evaluator. Provider support varies; the library does not automatically load `.env` files. Live runs call your provider and may incur charges; Excel sends selected workbook evidence to that provider.
 
-See [Contracts](docs/CONTRACTS.md) and [Security](SECURITY.md) before registering external services.
+After initializing the sample workbooks, these commands retain English Excel task wording:
 
-## 8. Next development focus
+```powershell
+python -m examples.retail_inventory.run --mode live --case stockout --details
+python -m examples.excel_agent.run --mode live --files "input/sales_north.xlsx" --question "Inspect sales_north and list the worksheet names and headers. Do not modify files."
+python -m examples.excel_agent.run --mode live --files "input/sales_north.xlsx" --interactive
+```
 
-1. Add an **independent, synthetic professional-analysis example** with a real LLM. It should test implicit intent, compound questions, correct capability selection, unsupported requests, and Evaluator decisions on insufficient/stale/conflicting evidence.
-2. Use that example to identify concrete improvements in domain-prompt injection, Catalog metadata/input schema, and Evaluator prompting/tests.
-3. Evaluate routing quality, evidence coverage, unsupported-answer rate, latency, and provider-reported token cost on reproducible cases.
+Excel is read-only unless the host adds `--allow-write`. In an interactive process that flag authorizes the registered write Skills for the entire session. The selected files remain fixed; saved revisions and recent chat history are reused across turns. See the [Excel guide](examples/excel_agent/README.md) for write tasks and session commands.
 
-The example and these evaluations are **planned**, not present functionality. See the [Roadmap](docs/ROADMAP.md).
+## 6. Execution boundaries and current limits
 
-## 9. Independence and contributing
+- `run(..., allow_side_effects=False)` is the default. A `read_only=False` capability requires `allow_side_effects=True` **and** a visible scope. `public` is always included; other scopes require exact membership in `allowed_scopes`, a sequence such as `("excel.write",)`. Scope and read-only metadata are trusted application declarations, not OS sandboxing, user authentication or a per-action approval system.
+- Runtime executes trusted handlers with host-process privileges. Execution is sequential; bounded retries apply only to declared read-only handlers. Hard cancellation of arbitrary synchronous handlers and durable recovery are not implemented.
+- Catalog descriptions do not yet provide a full input JSON Schema. Context uses deterministic character limits, so history and evidence may be truncated. Domain algorithms and quality criteria remain the application's responsibility; an Evaluator verdict can be wrong.
+- `RunResult` includes steps, evaluations, answer, stop reason, Trace, reported usage and duration. Default Trace omits raw question, arguments and outputs; `RunResult.to_dict()` includes actual arguments and outputs.
+- Excel writes formula text but does not recalculate formula caches. A saved and reopened workbook does not establish that its formulas were numerically evaluated.
 
-TriCall is independently developed. **SentimentX is not a dependency, code source, submodule, or release target.** No private business code, strategies, credentials, or data belong in the public repository. Start with [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), and [SECURITY.md](SECURITY.md) before changes.
+See [Contracts](docs/CONTRACTS.md) and [Security](SECURITY.md) for precise boundaries.
 
-The package's `0.1.0a1` is technical packaging metadata; ordinary commits do not require a version bump or GitHub Release. The repository is licensed under [MIT](LICENSE).
+## 7. Verification record
+
+Recorded through **2026-11-04**:
+
+| Environment / evidence | What passed | Scope |
+| --- | --- | --- |
+| Earlier maintainer-reported Windows transcript; interpreter not recorded | 125/125 tests | Historical full-suite record; do not assign it to Python 3.10.9. |
+| Linux, Python 3.12.14 | 125/125 offline tests against the installed wheel built from the repaired source distribution | Packaging and deterministic regression coverage. |
+| Maintainer-reported Windows, Python 3.10.9 | Normal wheel installation; independent Retail `verify_install.py` and CLI `replan` | Installed import origins, public API, three framework prompts, `py.typed` and the scripted supplemental path. This was not a full 125-test run. |
+
+The Example evaluation records describe a few historical live-model runs, including failures. An Excel formula task was once incorrectly judged sufficient; a separate rerun succeeded **without changing the prompts**. These observations do not establish a success rate for free-form or interactive tasks. Prompt tuning is paused, and this documentation update makes no new live-model validation claim. Reproducible model-quality evaluation remains future work; see [Roadmap](docs/ROADMAP.md).
+
+## 8. Contributing and license
+
+TriCall is independently developed; private SentimentX code, prompts, data and history are not dependencies or public-project inputs. Read [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md) and [SECURITY.md](SECURITY.md). Ordinary commits do not require a version bump or a release. Licensed under [MIT](LICENSE).

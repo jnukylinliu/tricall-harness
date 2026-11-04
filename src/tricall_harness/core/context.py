@@ -29,11 +29,12 @@ class ContextLimits:
     max_description_chars: int = 400
     max_chars_per_result: int = 2500
     max_total_evidence_chars: int = 12000
+    max_chars_per_arguments: int = 700
 
     def __post_init__(self) -> None:
         values = (self.max_history_messages, self.max_history_chars_per_message,
                   self.max_description_chars, self.max_chars_per_result,
-                  self.max_total_evidence_chars)
+                  self.max_total_evidence_chars, self.max_chars_per_arguments)
         if any(type(v) is not int or v < 1 for v in values):
             raise ValueError("Context limits must be positive integers")
 
@@ -60,35 +61,46 @@ class CompactContextBuilder:
         return _json_text(items)
 
     def evidence(self, outcomes: Sequence[StepOutcome]) -> str:
-        """Prioritize recent evidence within a bound, then restore chronological order.
+        """Bounded evidence, including the input of each admitted step.
 
-        `max_total_evidence_chars` budgets encoded result excerpts, not the
-        entire outer JSON wrapper. This makes context budgets predictable while
-        retaining stable metadata about attempted steps.
+        Results and arguments share one excerpt budget. Recent steps are
+        prioritized, then restored to chronological order. Failure metadata is
+        retained even if no excerpt budget remains.
         """
         budget = self.limits.max_total_evidence_chars
         selected: list[dict[str, Any]] = []
         omitted = 0
+
+        def excerpt(text: str, cap: int) -> tuple[str, bool]:
+            nonlocal budget
+            snippet, truncated = _clip(text, cap)
+            if len(snippet) > budget:
+                marker = "[TRUNCATED]"
+                snippet = (snippet[:budget - len(marker)] + marker
+                           if budget >= len(marker) else snippet[:budget])
+                truncated = True
+            budget -= len(snippet)
+            return snippet, truncated
+
         for item in reversed(outcomes):
+            if item.status == "completed" and budget <= 0:
+                omitted += 1
+                continue
+            record: dict[str, Any] = {"step_id": item.step_id, "kind": item.kind,
+                                      "name": item.name, "status": item.status}
+            args, args_clipped = excerpt(
+                _json_text(item.arguments), self.limits.max_chars_per_arguments
+            )
+            record["arguments_excerpt"] = args
+            record["arguments_truncated"] = args_clipped
             if item.status == "completed":
-                output_repr = _json_text(item.output)
-                snippet, clipped = _clip(output_repr, self.limits.max_chars_per_result)
-                if budget <= 0:
-                    omitted += 1
-                    continue
-                if len(snippet) > budget:
-                    # Fit into the remaining excerpt budget, including marker.
-                    marker = "[TRUNCATED]"
-                    snippet = (snippet[:budget - len(marker)] + marker
-                               if budget >= len(marker) else snippet[:budget])
-                    clipped = True
-                budget -= len(snippet)
-                selected.append({"step_id": item.step_id, "kind": item.kind,
-                                 "name": item.name, "status": item.status,
-                                 "output_excerpt": snippet, "truncated": clipped})
+                result, clipped = excerpt(
+                    _json_text(item.output), self.limits.max_chars_per_result
+                )
+                record["output_excerpt"] = result
+                record["truncated"] = clipped
             else:
-                selected.append({"step_id": item.step_id, "kind": item.kind,
-                                 "name": item.name, "status": item.status,
-                                 "error_type": item.error_type})
+                record["error_type"] = item.error_type
+            selected.append(record)
         selected.reverse()
         return _json_text({"results": selected, "omitted_completed_steps": omitted})

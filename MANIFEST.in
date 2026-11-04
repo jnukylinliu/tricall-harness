@@ -1,0 +1,6 @@
+# Keep the source distribution self-contained for the existing regression suite.
+recursive-include examples *.py *.md *.txt *.xlsx
+recursive-include tests *.py
+recursive-include docs *.md
+global-exclude *.py[cod]
+prune excel_workspace

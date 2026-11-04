@@ -42,11 +42,14 @@ class TriCallHarness:
     def run(
         self, question: str, *, history: Sequence[ChatMessage] = (),
         allowed_scopes: Iterable[str] = (),
+        allow_side_effects: bool = False,
     ) -> RunResult:
         if not isinstance(question, str) or not question.strip():
             raise ValueError("question must be nonempty text")
         if not all(isinstance(item, ChatMessage) for item in history):
             raise ContractError("history must contain ChatMessage objects")
+        if type(allow_side_effects) is not bool:
+            raise ValueError("allow_side_effects must be a bool")
         if isinstance(allowed_scopes, str):
             raise ValueError("allowed_scopes must be an iterable of scope names, not a string")
         scopes = tuple(allowed_scopes)
@@ -57,8 +60,11 @@ class TriCallHarness:
         started = time.monotonic()
         run_id = uuid.uuid4().hex
         trace = TraceRecorder(run_id)
-        trace.record("run_started", allowed_scopes_count=len(set(scopes) | {"public"}))
-        catalog = self.registry.catalog(scopes)
+        trace.record(
+            "run_started", allowed_scopes_count=len(set(scopes) | {"public"}),
+            side_effects_enabled=allow_side_effects,
+        )
+        catalog = self.registry.catalog(scopes, allow_side_effects=allow_side_effects)
         trace.record("catalog_prepared", capability_count=len(catalog))
 
         usage = TokenUsage()
@@ -108,6 +114,7 @@ class TriCallHarness:
             remaining = max(0, self.config.max_total_steps - (next_id - 1))
             admission = replanner.admit(
                 batch, allowed_scopes=scopes, seen=seen,
+                allow_side_effects=allow_side_effects,
                 max_new_steps=min(self.config.max_steps_per_round, remaining),
                 next_step_id=next_id,
             )
@@ -127,7 +134,10 @@ class TriCallHarness:
             trace.record("round_started", round_index=round_index, step_count=len(pending))
             failed_in_round = False
             for step in pending:
-                outcome = executor.execute(step, allowed_scopes=scopes, trace=trace)
+                outcome = executor.execute(
+                    step, allowed_scopes=scopes, trace=trace,
+                    allow_side_effects=allow_side_effects,
+                )
                 outcomes.append(outcome)
                 if outcome.status == "failed":
                     failed_in_round = True

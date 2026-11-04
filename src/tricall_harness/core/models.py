@@ -92,6 +92,9 @@ class StepOutcome:
     duration_ms: float
     output: Any = None
     error_type: str | None = None
+    # Captured admitted input, so the Evaluator can review inputs and outputs.
+    # Appended with a default to preserve existing positional constructions.
+    arguments: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -166,5 +169,5 @@ class RunResult:
         return self.stop_reason == "sufficient"
 
     def to_dict(self) -> dict[str, Any]:
-        """Includes raw tool outputs: do not publish without checking sensitivity."""
+        """Includes raw tool inputs and outputs: review sensitivity before sharing."""
         return asdict(self)

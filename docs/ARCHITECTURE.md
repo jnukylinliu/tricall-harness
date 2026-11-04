@@ -1,198 +1,164 @@
 # TriCall Harness — Architecture
 
-> Document baseline: modularized `src/tricall_harness/` layout, 2026-11-03. This document describes implemented behavior separately from design intent and future work.
+**A foundational design philosophy for general-purpose Agent Harnesses.**
 
-## 1. Purpose and positioning
+> Implementation baseline: the current Python package and two Domain examples, reviewed on 2026-11-04. This document separates the general design philosophy from the capabilities and limits of this implementation.
 
-TriCall Harness is an independent, reusable Python orchestration core for **predefined, bounded professional-analysis and decision-support agents**. It separates general Harness lifecycle/control from the Domain application that defines supported questions, Tools, Skills, Retrievers, Prompts, data sources, algorithms, measurement standards, and business constraints.
+## 1. Philosophy and current implementation
 
-> **Use LLMs for semantic uncertainty, expert-defined domain capabilities for professional intelligence, Python for deterministic execution control, and independent evidence evaluation before the final answer.**
+TriCall assigns different responsibilities to semantic reasoning, professional knowledge, execution control, and evidence review. The philosophy applies to general-purpose Agent Harness design. The current repository supplies a reusable Python implementation with explicit capability registration, bounded execution, three replaceable semantic phases, and application-owned Domains.
 
-This is a particular arrangement of established Agent Harness mechanisms, not a claim to have invented them. Scope-limited operation does not mean the Domain must be simple: a registered Skill may implement substantial professional analysis internally.
+> Use LLMs for semantic uncertainty, expert-defined Domain capabilities for professional intelligence, Python for deterministic execution control, and an independent evaluation phase to review executed evidence before the final answer.
 
-### Fundamental boundaries
+The current implementation asks three questions:
 
-1. **LLM Planner** interprets diverse, vague, implicit, and compound language, selects/composes *existing* capabilities in the authorized Catalog, and proposes steps. It does not invent unregistered tools, algorithms, live facts, or trusted step IDs.
-2. **Domain** owns professional calculations and rules. It defines what a valid dataset, freshness requirement, analytic method, and justified conclusion mean.
-3. **Python admission, Runtime, and Replanner** enforce capability visibility, arguments, execution limits, step IDs, and control flow. Proposed plans are not executable by authority of the LLM alone.
-4. **LLM Evaluator** acts *after* execution, with access to actual results and domain-provided quality indicators. It examines usability, freshness, consistency, and sufficiency where evidence makes these visible; optionally it suggests additional already-registered steps. It does not independently define new business rules or prove algorithmic correctness.
-5. **LLM Answer** turns executed evidence into a response while preserving uncertainty and incomplete-result boundaries. Fluent wording is not a substitute for evidence.
+| Phase | Question | Responsibility |
+| --- | --- | --- |
+| Planner | What registered capabilities are needed for this request? | Interpret intent and propose a plan using the authorized Catalog |
+| Evaluator | Does the executed evidence adequately support this request? | Review actual inputs, outputs, statuses and Domain quality indicators; propose essential additional steps when needed |
+| Answer | What can be communicated from this evidence? | Explain the result, uncertainty and remaining limitations |
 
-RAG/retrieval is a possible Domain capability. The intended advantage of LLM semantic planning over purely fixed-rule or similarity-only capability routing is **a hypothesis to test on real tasks**, not a blanket claim that other systems cannot do semantic planning.
+These are three responsibilities, not a promise of exactly three model API requests. They may use the same model adapter or different implementations. Independent evaluation means a distinct responsibility after execution; it does not imply a different model or a proof of correctness. Ordinary runs retain all three phases, including when the initial plan contains no executable steps. There is no separate fast path for simple questions.
 
-## 2. Current top-level execution
+The Domain defines its supported work, data sources, professional algorithms, quality standards, constraints and prompts. It may be substantial: a Skill can perform multiple reads, calculations, alignment and validation internally while remaining one callable capability at the Harness boundary. The retail analysis and Excel examples demonstrate current uses; they do not set a complexity ceiling on Domains.
+
+LLM planning is intended to handle diverse, implicit and compound language within the available capability boundary. Any advantage over another routing approach must be established by task evidence. This is an arrangement of established Agent Harness mechanisms, not a claim to have invented those mechanisms or proved general superiority.
+
+## 2. Execution lifecycle
+
+The normal, non-exceptional path is:
 
 ```mermaid
 flowchart TD
-  U[User question + recent history] --> P[Planner: LLM semantic planning]
-  C[Authorized capability Catalog] --> P
-  P --> V[Python Plan Admission]
-  V --> R[Runtime: sequential registered handlers]
-  R --> O[StepOutcome + evidence + Trace]
-  O --> E[Evaluator: LLM evidence review]
-  E --> D{Sufficient?}
-  D -->|Yes| A[Answer: LLM grounded response]
-  D -->|No, legal new steps| RP[Python Replanner: verify and admit]
-  RP --> R
-  D -->|No more steps or limit reached| A
-  A --> Z[RunResult + Trace]
+  Q["Question and host-provided history"] --> P["Planner"]
+  C["Authorized Catalog"] --> P
+  P --> D["Python admission / Replanner"]
+  D --> R["Sequential Runtime"]
+  R --> E["Evaluator"]
+  C --> E
+  E -->|"Insufficient; new steps within limits"| D
+  E -->|"Sufficient or no further execution"| A["Answer"]
+  A --> Z["RunResult"]
 ```
 
-`engine.py` owns the public `TriCallHarness.run()` lifecycle and orchestration. The first admission batch and later Replanner suggestions both use `PythonReplanner.admit(...)` in `control/admission.py`. Runtime executes only admitted steps.
+[`engine.py`](../src/tricall_harness/engine.py) owns `TriCallHarness.run()`. It prepares a per-run Catalog using both Scope and the side-effect setting. Planner proposes `StepProposal` objects. Python admission checks registered capability access, argument binding, duplicate identity and budgets, and assigns step IDs. Runtime resolves access again immediately before invoking each handler and records its actual outcome.
 
-The name **TriCall** refers to the three primary semantic roles—Planner, Evaluator, Answer—not a promise of exactly three API requests. By default `max_replans=3` permits up to three additional execution rounds after the initial one; an Evaluator may therefore be called up to four times. A typical run with no extra rounds has one call to each of the three phases, although injected implementations may not make network calls at all.
+Evaluator receives cumulative outcomes from the current run, the request and history, the Catalog, and a zero-based round index. The default prompt implementations receive bounded excerpts of arguments and outputs. If Evaluator requests more work, `PythonReplanner.admit(...)` applies the same deterministic admission rules used for the initial plan. The Replanner itself makes no LLM call.
 
-### What happens in a run
+Additional execution responds to what was learned during execution. It can investigate missing data, a returned identifier, an inconsistency or another evidence gap. It need not indicate that Planner made an avoidable omission. Conversely, a sufficient direct plan need not trigger a replan. The implementation does not add a Python business veto around Evaluator; Domain calculations and quality indicators inform its judgment, while Python enforces execution contracts.
 
-1. The `engine` builds an `AgentRequest` and asks the per-instance Registry for capabilities visible in this run's `allowed_scopes` (plus `public`).
-2. The Planner receives the question, bounded recent history, and authorized Catalog descriptions; it returns `StepProposal[]` without trusted IDs.
-3. Python admission resolves each proposed `(kind, name)`, validates allowed scope, read-only declaration, JSON-compatible arguments, inspectable handler signature, duplicate identity, and budgets. It assigns `step_0001`, etc.
-4. The Runtime invokes registered Python handlers sequentially and records a `StepOutcome` containing a `completed` or `failed` status, attempts, elapsed time, output or error type.
-5. The Evaluator sees the actual evidence and Catalog, then returns `Evaluation(sufficient, reason, additional_steps)`.
-6. If insufficient evidence can be complemented through legal new proposals, the Python Replanner admits them and another execution/evaluation round begins.
-7. Otherwise the engine stops with a specific `stop_reason`. The Answer stage still runs and is expected to explain any evidence gap.
-8. The engine returns `RunResult` (answer, run status, steps, evaluations, Trace, reported Token Usage, elapsed time).
+With the default `max_replans=3`, the engine permits the initial execution round and up to three additional rounds. Evaluator can therefore run up to four times. Planner and Answer each run once on a normal completed run. Custom phase implementations can satisfy these ports without making network calls.
 
-**An answer was generated** does not imply **the task was satisfactorily answered**: inspect `result.sufficient` and `result.stop_reason`.
+Normal stopping conditions lead to Answer, including insufficient-evidence stops. A Planner, Evaluator or Answer failure can instead raise `PhaseExecutionError`; the engine does not promise a fallback answer or `RunResult` after a phase error. Earlier external effects are not rolled back. See [Contracts](CONTRACTS.md) for exact stop precedence and exception behavior.
 
-## 3. Modular package map (implemented)
+## 3. Package organization and dependency direction
 
-```text
-src/tricall_harness/
-├── __init__.py                 Public exports (keep stable)
-├── engine.py                   Top-level orchestration; intentionally remains at root
-├── py.typed
-├── core/
-│   ├── __init__.py
-│   ├── models.py               AgentRequest, StepProposal, PlanStep, StepOutcome,
-│   │                           Evaluation, RunResult, TokenUsage, etc.
-│   ├── ports.py                ChatModel + Planner/Evaluator/Answerer protocols
-│   ├── errors.py               Framework exception classes
-│   ├── context.py              CompactContextBuilder and limits
-│   ├── trace.py                TraceRecorder
-│   └── phase_json.py           Strict JSON object/step parsing shared by phases
-├── planner/
-│   ├── __init__.py
-│   └── llm_planner.py          PromptPlanner
-├── evaluator/
-│   ├── __init__.py
-│   └── llm_evaluator.py        PromptEvaluator
-├── answer/
-│   ├── __init__.py
-│   └── llm_answerer.py         PromptAnswerer
-├── control/
-│   ├── __init__.py
-│   ├── admission.py            PythonReplanner (admission and additional steps)
-│   └── policies.py             HarnessConfig, RetryPolicy
-├── runtime/
-│   ├── __init__.py
-│   └── executor.py             RuntimeExecutor
-├── capabilities/
-│   ├── __init__.py
-│   └── registry.py             CapabilityRegistry
-├── prompts/
-│   ├── __init__.py             load_prompt(phase)
-│   ├── planner.md
-│   ├── evaluator.md
-│   └── answer.md
-└── adapters/
-    ├── __init__.py
-    └── openai_compatible.py    Optional HTTPS Chat Completions adapter
-```
+The reusable framework occupies all of `src/tricall_harness/`. **`core/` is a shared-infrastructure subpackage, not the directory containing the entire framework. `engine.py` intentionally remains at the package root.**
 
-### Why these directories exist
-
-| Layer | Responsibility | Must not take over |
+| Location | Owns | Boundary |
 | --- | --- | --- |
-| `engine.py` | Compose the full run and decide next control transition | Domain algorithms or hand-authored LLM routing |
-| `core/` | Cross-cutting typed contracts, interfaces, Context, Trace, errors and parsing | Provider SDK dependencies, business logic |
-| `planner/` | First LLM semantic planning phase | Python authorization, tool execution |
-| `control/` | Deterministic admission, Python Replanner, execution policies | Inventing Domain skills or semantic judgments |
-| `runtime/` | Run admitted Handler calls and wrap actual outcomes | Authoring plans or professional algorithms |
-| `capabilities/` | Register trusted capabilities and expose allowed Catalog | Owning concrete Domain handler implementations |
-| `evaluator/` | Independently assess the adequacy of executed evidence | Replacing Domain validation or creating new metrics |
-| `answer/` | Generate a response from actual evidence and stop reason | Claiming unexecuted facts as established |
-| `prompts/` | Package default three-phase instruction templates | Becoming a business rule engine |
-| `adapters/` | Connect a model provider to the common ChatModel protocol | Domain analysis or Harness control decisions |
+| `__init__.py` | Public package exports | Applications should prefer these exports |
+| `engine.py` | Run lifecycle, rounds, stopping and phase calls | No business routing or Domain imports |
+| `core/models.py`, `core/ports.py`, `core/errors.py` | Shared values, phase/model protocols and errors | No concrete Domain algorithms or provider SDK dependency |
+| `core/context.py`, `core/trace.py`, `core/phase_json.py` | Bounded context, structured telemetry and phase JSON parsing | No semantic memory service or professional quality engine |
+| `planner/llm_planner.py` | Default semantic planning phase | Proposals do not authorize themselves |
+| `control/admission.py`, `control/policies.py` | Admission, Python Replanner, step budgets and retry policy | No new capabilities or business criteria invented by the engine |
+| `runtime/executor.py` | Sequential handler invocation and outcomes | No hidden replanning or rollback |
+| `capabilities/registry.py` | Explicit registration, Catalog filtering and resolution | Domain handler implementations remain application-owned |
+| `evaluator/llm_evaluator.py` | Review after execution | Does not replace Domain algorithms or guarantee their correctness |
+| `answer/llm_answerer.py` | Evidence-grounded response generation | Must preserve limitations in the available evidence |
+| `prompts/` | Packaged Planner, Evaluator and Answer instructions | Domain instructions specialize these roles |
+| `adapters/openai_compatible.py` | Optional provider-neutral model connection | No Domain or Harness control decisions |
 
-All these folders are **part of the reusable Harness package**. The distinction is about responsibilities, not separate products or independently deployable services.
-
-## 4. Python dependencies and public API
-
-Applications should normally import from the package root rather than from internal file paths:
+Applications import the public API, register trusted handlers, and supply model adapters and Domain prompts. Dependencies point from the Domain into the framework. Core modules do not import either example. There is no automatic Domain discovery or plugin loader.
 
 ```python
 from tricall_harness import (
-    TriCallHarness, CapabilityRegistry, PromptPlanner,
-    PromptEvaluator, PromptAnswerer, HarnessConfig, RetryPolicy,
+    TriCallHarness, CapabilityRegistry,
+    PromptPlanner, PromptEvaluator, PromptAnswerer,
+    CompactContextBuilder, ContextLimits, HarnessConfig, RetryPolicy,
 )
-from tricall_harness.adapters import OpenAICompatibleChatModel
+from tricall_harness.adapters import ModelCompletion, OpenAICompatibleChatModel
 ```
 
-The modular refactor preserved the tested package-root exports and the adapter exports. The previous direct internal paths such as `tricall_harness.phases`, `tricall_harness.registry`, or `tricall_harness.runtime` **are not promised as compatibility entry points** after reorganization.
+Package-root and adapter exports are the supported application entry points. Historical internal module paths are not promised compatibility interfaces. The installed package declares Python `>=3.10` and no third-party runtime dependencies. Domain dependencies, such as the Excel example's `openpyxl`, belong to those applications.
 
-`core/ports.py` declares the `ChatModel`, `Planner`, `Evaluator`, and `Answerer` protocols; the shared `ModelCompletion` type lives in `core/models.py`. The provider implementation in `adapters/openai_compatible.py` is optional and sits outside the domain-independent phase protocols.
+## 4. Framework prompts and Domain specialization
 
-**Design direction:** a domain application depends on the public core and supplies its own handlers and (if needed) phases; core modules do not import the application. This is a dependency direction, not a plugin discovery mechanism.
+The three framework prompts are UTF-8 package resources: `prompts/planner.md`, `prompts/evaluator.md` and `prompts/answer.md`. [`load_prompt()`](../src/tricall_harness/prompts/__init__.py) reads them through `importlib.resources`; package data includes these files and `py.typed`, so loading does not depend on a source-checkout working directory.
 
-## 5. Default LLM phase prompts (implemented vs planned)
-
-The former single `phases.py` was split into `planner/llm_planner.py`, `evaluator/llm_evaluator.py`, `answer/llm_answerer.py`, and shared parsing in `core/phase_json.py`.
-
-Default system prompts are now separate resources:
-
-- `prompts/planner.md`
-- `prompts/evaluator.md`
-- `prompts/answer.md`
-
-`prompts/load_prompt()` reads them via `importlib.resources`, and `pyproject.toml` includes `prompts/*.md` as package data. In the refactor, prompt text was preserved rather than behaviorally redesigned. The bundled prompts can be loaded from an installed wheel as well as a local source tree.
-
-**Not implemented yet:** a first-class constructor option for injecting Domain Planner/Evaluator/Answer prompts into the three default phase classes. For now, applications can supply custom phase implementations through the existing protocols. A future injection interface should keep framework-level response contracts separate from domain instruction content, with Python—not prompt wording—as the enforcement boundary for admissible actions.
-
-The current default Evaluator prompt asks whether executed evidence is sufficient. The broader objective of freshness, plausibility, and consistency review is **design intent** and needs domain evidence, improved prompting where appropriate, and real-model evaluations. The Harness does not automatically impose universal professional thresholds.
-
-## 6. Core and Domain separation
+Domain injection is implemented in all three default phase constructors:
 
 ```text
-Third-party application / CLI / backend
-    ├── Domain Tools and Skills: trusted functions, calculations, quality checks
-    ├── Domain Retrievers and data sources
-    ├── Domain problem boundaries and professional prompts
-    └── Domain tests / analysis benchmarks
-                  │ register / inject
-                  ▼
-        tricall_harness public API
-                  │
-                  ├── Python orchestration + control + execution
-                  └── Optional LLM model adapters
+PromptPlanner(model, context=None, *, domain_prompt=None)
+PromptEvaluator(model, context=None, *, domain_prompt=None)
+PromptAnswerer(model, context=None, *, domain_prompt=None)
 ```
 
-A **Skill is atomic at the Harness interface**, not necessarily internally trivial. The developer can perform multiple fetches, calculations, temporal alignment, and checks within one Skill. This does not require TriCall to expose those internal dependencies as a Graph/DAG.
+These lines show the signatures. In application calls, pass `domain_prompt=` explicitly. The second positional argument remains the optional context builder, preserving earlier calls such as `PromptPlanner(model, context)`. `domain_prompt` accepts a string or `None`; empty or whitespace-only strings retain the framework prompt alone. Nonempty Domain text is appended with a statement preserving the framework role, response contract, Catalog and Python execution controls.
 
-If a question falls outside the supported registered Domain, the model must not create a new Tool/Skill, invent a professional method, or claim unsupported real-time facts. Such failures can inform offline developer improvements. **RAG remains available through registered Retrievers**; it is not the same thing as Python capability routing.
+The Domain can specialize intent, professional standards, interpretation of quality indicators and answer style. It can also supply custom phase implementations through the existing ports. Prompt wording is not the enforcement mechanism for capability access or JSON contracts. Those checks remain in Python.
 
-This repository is independent of the private SentimentX application. Do not import or copy its private code, model prompts, algorithms, secrets, data or Git history into TriCall's public core.
+Evaluator's current framework prompt explicitly asks it to review actual inputs, outputs, statuses and quality indicators. Freshness, consistency and plausibility can be assessed when Domain information makes them observable. There are no universal professional thresholds or mandatory generic `EvidenceRequirements` rule engine, and Evaluator can still misjudge evidence.
 
-## 7. Context, state, Trace, and safety assumptions
+## 5. Authority and side effects
 
-- `CompactContextBuilder` limits recent history, Catalog descriptions and outcome excerpts by deterministic character budgets; it marks truncation and omits older evidence when necessary. It performs **neither semantic summarization nor evidence-quality ranking**.
-- Trace records structured lifecycle/status events and timings, omitting raw question, arguments and outputs by default. `RunResult.to_dict()` includes raw outputs and requires sensitivity review before logging or publishing.
-- Only registered, scope-visible, developer-declared `read_only=True` capabilities may execute. Scope is a local allowlist filter, **not** an identity or tenant authentication service.
-- `read_only=True` is the developer's assertion, **not** sandbox enforcement. Trusted Python Handlers execute with host-process privileges.
-- The Runtime is synchronous/sequential. It cannot force-cancel arbitrary blocking Handler code. Provider HTTP timeouts do not automatically constrain other Tools.
-- Retries are bounded and apply to configured exceptions on declared read-only handlers. Exact `(kind, name, arguments)` proposals are deduplicated; refreshing an already-invoked read with identical arguments is **not supported as a distinct action** in the current contract.
-- JSON structures are checked at model phase boundaries; Planner's tool arguments are not yet validated using a complete user-declared JSON Schema.
+The run API defaults to `allow_side_effects=False`. A handler declared `read_only=False` becomes eligible only when the host passes `allow_side_effects=True` and its Scope is visible. `public` is an implicitly visible local Scope in every run; a public write capability still requires the side-effect opt-in. Non-public scopes require entries in `allowed_scopes`.
 
-See [Contracts](CONTRACTS.md) for precise typed payloads, stop reasons, and behavior.
+The same policy applies at three points:
 
-## 8. Verification status and next validation
+| Gate | Effect |
+| --- | --- |
+| Catalog construction | Only eligible capabilities are exposed to the model |
+| Plan admission | Unauthorized proposals cannot become admitted steps |
+| Runtime resolution | Access is checked again immediately before invocation |
 
-**Verified in the user-reported Windows run (2026-11-03):** editable package installation, 26 unit tests, offline two-step replan demo, and reading `prompts/planner.md` as a package resource. The modular refactor was intended to preserve execution behavior.
+This is a local execution boundary. The framework does not identify a user, authenticate a tenant, ask for approval, or provide a filesystem/Python sandbox. Registered handlers execute with host-process privileges, and `read_only` is a trusted developer declaration rather than automatic side-effect detection. An application supplies any user-consent and resource-access policy it needs.
 
-**Not established:** actual LLM end-to-end compatibility, professional evidence evaluation accuracy, multi-domain portability at scale, performance advantages, hard cancellation for arbitrary Handlers, or production-grade security.
+Side-effecting handlers are never automatically retried by Runtime, even for timeout or connection errors. There is no general rollback or batch transaction: a failed handler, a later step failure, or a later model failure can leave already-performed writes in place. The Domain should expose concrete receipts and recovery information when its operation requires them. Read-only retries are bounded and limited to configured exception classes.
 
-Next, implement a **synthetic professional-analysis example** outside the core and use real LLMs to test implicit/compound intent, capability selection, out-of-scope requests, and Evaluator behavior with valid, stale, missing, or inconsistent evidence. Use failures to drive targeted improvements to prompts, Catalog/schema, and tests—not premature additions of Graph, Multi-Agent, or a mandatory separate business-rule engine.
+## 6. Context, results and observation
 
-## 9. Deferred architectural work
+`history` is an explicit sequence of `ChatMessage` values supplied by the host. The framework does not persist chat history or restore sessions. Each `run()` creates new execution state, step IDs and duplicate tracking. A Domain may separately maintain state such as workbook revisions across runs.
 
-Durable checkpoints, distributed queues, forced DAG, arbitrary write-action systems, complex parallel scheduling, persistent workers and hosted observability UI are **not prerequisites** for the current professional analysis use cases. Extend only when supported by concrete usage and tests.
+`CompactContextBuilder` selects recent history and bounds Catalog descriptions, arguments and result excerpts. It uses deterministic character limits, marks truncation, and prioritizes recent completed evidence while retaining failure metadata. This is not semantic summarization, relevance ranking or token-level budgeting. A truncated model context can omit material evidence.
+
+`StepOutcome.arguments` records the admitted inputs alongside output or failure information, allowing Evaluator to review what was actually requested from a handler. `completed` means the handler returned a JSON-serializable result. It does not assert business success: a receipt containing `ok=false` or `partial_success` remains a completed call. Domain success indicators and the actual evidence still need review.
+
+`RunResult.sufficient` is true exactly when the final `stop_reason` is `sufficient`. It records the engine's stopping decision based on Evaluator, not a guarantee that every step succeeded or every business assertion is correct. Normal insufficient runs can still contain an answer. Phase exceptions can prevent a result entirely.
+
+Built-in Trace events record lifecycle transitions, admitted/rejected capabilities, statuses, timings and reported token usage. They omit raw questions, arguments, output bodies and exception messages by default. `RunResult.to_dict()` does include actual arguments and outputs; it is a different disclosure surface from default Trace. Usage totals come from phase/provider reports, with zero when no usage is supplied.
+
+## 7. Existing Domain examples
+
+| Domain | Current purpose and boundaries | Details |
+| --- | --- | --- |
+| Retail Inventory | Three read-only tools and one professional risk Skill over fictional data with a frozen scenario clock; uses public prompt injection and the normal Evaluator/Replanner loop | [README](../examples/retail_inventory/README.md), [evaluation notes](../examples/retail_inventory/EVALUATION.md) |
+| Excel Agent v0.2 | Five read tools and two write Skills for bounded `.xlsx` work; host-selected files, explicit write permission, saved revisions and multi-turn history | [README](../examples/excel_agent/README.md), [evaluation notes](../examples/excel_agent/EVALUATION.md) |
+
+In the Excel CLI, `--files` fixes the allowed workbooks and `--allow-write` authorizes the registered write Skills for the whole interactive process. The model cannot expand that list or enable writes. Domain permissions complement the Core gates. Saved revisions and in-memory history belong to the Domain session; exiting does not provide automatic session restoration. Multi-file work can partially succeed, and later failure does not undo prior saved files.
+
+Formula writing and numeric recalculation are separate capabilities. The Excel Domain can save formula text, but `openpyxl` does not recalculate Excel formula caches. A correctly saved formula is also not proof that the model selected the intended columns. The recorded live formula failure and subsequent separate successful run remain useful evidence of both Evaluator's limits and the value of execution feedback; they do not establish that the original failure or prompts were repaired.
+
+RAG can be supplied through registered Retrievers. Further domain complexity belongs in professional capabilities and application design unless a concrete need requires a new framework contract. Private SentimentX code, prompts, algorithms, credentials, data and Git history remain outside this independent public project.
+
+## 8. Verification evidence and its limits
+
+The verification baseline as of 2026-11-04 is:
+
+| Evidence | What it establishes |
+| --- | --- |
+| 2026-11-04 Linux acceptance run, Python 3.12.14; final sdist extracted and the existing 125 tests run, all passed with zero skips | The delivered source distribution contains the tested Core and example/test materials |
+| 2026-11-04 Linux installation acceptance: final wheel installed normally in a fresh runtime environment; Retail copied outside the repository; `verify_install.py` and CLI `replan` passed | Public imports, framework prompt resources and an independently located Domain work through the installed package |
+| Maintainer-reported historical Windows log: complete 125-test pass; interpreter version not verified | A separate historical Windows regression result, with that version limitation |
+| 2026-11-04 maintainer-reported Windows acceptance run: Python 3.10.9; ordinary wheel installation, external Retail verification and CLI `replan` passed | Windows 3.10.9 installation and independent integration evidence; not a claim that all 125 tests ran on 3.10.9 |
+
+The source-distribution omission of examples was fixed with `MANIFEST.in`; that packaging acceptance did not change Core, `pyproject.toml` or Domain implementation files. Framework resources ship in the wheel, while example applications remain separately supplied Domain code. See [Installation and independent integration](INSTALLATION.md) for commands, artifact provenance and the limits of that acceptance.
+
+Scripted integration checks validate deterministic wiring and contracts, not natural-language reasoning. Retail and Excel also have recorded live-model observations, including failures; these are bounded examples, not comprehensive provider compatibility, a semantic success rate, a performance comparison or production-security certification. The Python version declaration is broader than the explicitly tested environments above.
+
+## 9. Extension policy
+
+Keep the current three-question lifecycle, explicit Domain ownership and deterministic execution boundary. Additional semantic work should follow actual execution feedback. There is no requirement to insert a generic business veto, bypass Evaluator for simple requests, or move complex Domain algorithms into the engine.
+
+Durable checkpoints, distributed queues, forced DAGs, multi-agent coordination, complex parallel scheduling, persistent workers, a general approval system and hosted observability UI remain outside the current implementation. Add such machinery only when a concrete use case and a testable contract require it. See [Contracts](CONTRACTS.md) for present behavior and [Roadmap](ROADMAP.md) for project direction.
