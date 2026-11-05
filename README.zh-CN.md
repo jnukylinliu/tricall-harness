@@ -2,7 +2,7 @@
 
 **一种面向通用 Agent Harness 的基础设计思想。**
 
-[English](README.md) · [安装与独立接入](docs/INSTALLATION.md) · [架构说明](docs/ARCHITECTURE.md) · [行为契约](docs/CONTRACTS.md) · [开发路线](docs/ROADMAP.md)
+[English](README.md) · [安装与独立接入](docs/INSTALLATION.md) · [架构说明](docs/ARCHITECTURE.md) · [行为契约](docs/CONTRACTS.md) · [开发路线](docs/ROADMAP.md) · [英文技术文章](https://dev.to/sentimentxai/tricall-harness-separating-llm-planning-execution-control-and-evidence-evaluation-in-python-11p9)
 
 本仓库提供可复用、与领域业务解耦的 Python 实现。应用开发者提供可信的 Tools、Skills、Retrievers、数据源、业务算法与专业标准，Harness 负责共用的执行主链。
 
@@ -14,17 +14,20 @@
 
 ```mermaid
 flowchart TD
-    P["Planner（LLM）"] --> C["PythonReplanner：准入"]
+    P["Planner（LLM）"] --> C["Admission（Python）：初始提议准入"]
     C --> R["Runtime：已注册能力"]
     R --> E["Evaluator（LLM）"]
-    E -->|提出补充步骤| C
-    E -->|结束执行| A["Answer（LLM）"]
+    E -->|提出补充步骤| RP["PythonReplanner：补充步骤准入"]
+    RP -->|获准的补充步骤| R
+    RP -->|没有可执行的步骤| A["Answer（LLM）"]
+    E -->|证据充分或无补充步骤| A
 ```
 
 **不存在简单问题绕过三问的捷径。** 正常完成的运行保留三种语义职责：Planner 与 Answer 各执行一次，每轮执行后调用 Evaluator，即使该轮没有获准步骤也会评估。三问并不意味着固定三次 API 调用。
 
 - **Planner** 理解意图，选择或组合现有、已授权的能力；不能发明 Handler、业务算法、事实或可信步骤 ID。
-- **PythonReplanner 与 Runtime** 负责提议准入、ID 分配、Scope、参数、去重和预算检查，再按顺序执行。Replanner 是 Python 准入机制，不是另一个 LLM Planner。
+- **Admission（Python）与 Runtime** 先对 Planner 的初始提议进行准入校验、可信步骤 ID 分配、Scope、参数、去重和预算检查，再按顺序执行获准步骤。
+- **PythonReplanner（Python）** 是 Evaluator 之后可选的补充执行分支，对 Evaluator 提出的 `additional_steps` 复用相同的 Python 准入规则，并非额外的 LLM 规划阶段。当前实现对初始与补充提议均复用 `PythonReplanner.admit()`。
 - **Evaluator** 接收有界的最近对话历史与真实执行证据。`StepOutcome.arguments` 保存获准的实际输入，与状态和输出一起供评估。Evaluator 可以根据前序执行返回的值提出后续步骤，仍须通过 Python 准入；Handler 的 `completed` 状态不自动等于业务证据充分。
 - **Domain** 定义数据标准、专业算法、质量标记与完成标准。Skill 内部可以包含复杂的数据获取、计算和校验，对 Harness 暴露一个明确的调用接口。
 - **Answer** 基于执行证据组织表达并说明缺口。应同时查看 `result.sufficient` 与 `result.stop_reason`，不能只看回答文字。

@@ -2,7 +2,7 @@
 
 **A foundational design philosophy for general-purpose Agent Harnesses.**
 
-[简体中文](README.zh-CN.md) · [Installation](docs/INSTALLATION.md) · [Architecture](docs/ARCHITECTURE.md) · [Contracts](docs/CONTRACTS.md) · [Roadmap](docs/ROADMAP.md)
+[简体中文](README.zh-CN.md) · [Installation](docs/INSTALLATION.md) · [Architecture](docs/ARCHITECTURE.md) · [Contracts](docs/CONTRACTS.md) · [Roadmap](docs/ROADMAP.md) · [Technical Article](https://dev.to/sentimentxai/tricall-harness-separating-llm-planning-execution-control-and-evidence-evaluation-in-python-11p9)
 
 This repository provides a reusable, domain-independent Python implementation. Application developers supply trusted Tools, Skills, Retrievers, data sources, algorithms, and professional criteria; the Harness supplies the shared execution lifecycle.
 
@@ -14,17 +14,20 @@ This repository provides a reusable, domain-independent Python implementation. A
 
 ```mermaid
 flowchart TD
-    P["Planner (LLM)"] --> C["PythonReplanner: admission"]
+    P["Planner (LLM)"] --> C["Admission (Python): initial proposals"]
     C --> R["Runtime: registered handlers"]
     R --> E["Evaluator (LLM)"]
-    E -->|Additional proposals| C
-    E -->|Finish| A["Answer (LLM)"]
+    E -->|Additional steps proposed| RP["PythonReplanner: supplemental admission"]
+    RP -->|Admitted steps| R
+    RP -->|No executable steps| A["Answer (LLM)"]
+    E -->|Sufficient or no additional steps| A
 ```
 
 **There is no simple-question bypass.** A normally completed run retains all three semantic roles: Planner and Answer run once, and Evaluator runs after each execution round, including a round with no admitted steps. Three roles do not mean exactly three API calls.
 
 - **Planner** interprets intent and selects or combines existing authorized capabilities. It does not invent handlers, business algorithms, facts, or trusted step IDs.
-- **PythonReplanner and Runtime** admit proposals, assign IDs, check scopes, arguments, duplicates and budgets, then execute sequentially. Replanner is Python admission, not another LLM planner.
+- **Admission (Python) and Runtime** validate the Planner's initial proposals, assign trusted step IDs, check scopes, arguments, duplicates and budgets, then execute admitted steps sequentially.
+- **PythonReplanner (Python)** is the optional supplemental branch after Evaluator. It applies the same admission rules to Evaluator-proposed `additional_steps`, not another LLM planning phase. The current implementation reuses `PythonReplanner.admit()` for both initial and supplemental admission.
 - **Evaluator** receives bounded recent history and actual execution evidence. `StepOutcome.arguments` preserves admitted inputs alongside status and output. Evaluator can propose additional steps using values returned by earlier execution; those proposals still pass Python admission. A `completed` handler is not automatically sufficient business evidence.
 - **Domain** owns data standards, algorithms, quality indicators and completion criteria. A Skill may contain complex internal fetching, calculations and validation while exposing one callable interface.
 - **Answer** uses executed evidence and reports gaps. Check `result.sufficient` and `result.stop_reason`, not just the answer text.
