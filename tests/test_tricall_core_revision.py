@@ -188,7 +188,8 @@ class CoreRevisionTests(unittest.TestCase):
         self.assertFalse(result.sufficient)
         self.assertEqual(result.steps[0].error_type,'ValueError')
         self.assertEqual(result.steps[0].arguments,{'x':'a'})
-        self.assertNotIn('private details', json.dumps(result.to_dict()))
+        self.assertIn('private details', result.execution_trace.steps[0].error_message)
+        self.assertNotIn('private details', json.dumps([event.details for event in result.trace]))
         self.assertIn('arguments_excerpt', model.calls[1][0][1]['content'])
 
     def test_fails_closed_when_unregistered_step_proposed(self):

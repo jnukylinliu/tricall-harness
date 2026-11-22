@@ -1,0 +1,86 @@
+"""Capture the exact phase-boundary messages and model adapter result."""
+from __future__ import annotations
+
+import time
+from dataclasses import replace
+from typing import Any, Sequence
+
+from .errors import ContractError, ModelCallError
+from .models import ModelCallData, ModelCompletion, TokenUsage
+
+
+def complete_with_trace(
+    model: Any,
+    messages: Sequence[dict[str, str]],
+    *,
+    json_object: bool = False,
+) -> tuple[ModelCompletion, ModelCallData]:
+    """Call a ChatModel and guarantee a trace record even for custom adapters.
+
+    The built-in HTTP adapter supplies transport-level request/response bodies.
+    Other adapters receive phase-boundary capture: the exact messages passed to
+    ``complete`` and the exact text returned by it. The capture level makes this
+    distinction explicit rather than fabricating an HTTP envelope.
+    """
+    phase_request = {"messages": list(messages), "json_object": json_object}
+    started = time.perf_counter()
+    try:
+        reply = model.complete(messages, json_object=json_object)
+    except ModelCallError:
+        raise
+    except Exception as exc:
+        data = ModelCallData(
+            request=phase_request,
+            duration_ms=(time.perf_counter() - started) * 1000,
+            status="failed",
+            capture_level="phase_boundary",
+            usage=TokenUsage.unavailable(),
+            error_type=type(exc).__name__,
+            error_message=str(exc),
+        )
+        raise ModelCallError("ChatModel call failed", data) from exc
+
+    duration_ms = (time.perf_counter() - started) * 1000
+    if not isinstance(reply, ModelCompletion):
+        data = ModelCallData(
+            request=phase_request,
+            duration_ms=duration_ms,
+            status="failed",
+            capture_level="phase_boundary",
+            error_type="InvalidModelCompletion",
+            error_message=f"Expected ModelCompletion, received {type(reply).__name__}",
+        )
+        raise ModelCallError("ChatModel returned an invalid completion", data)
+
+    if reply.call_data is not None:
+        call_data = reply.call_data
+        if call_data.duration_ms <= 0:
+            call_data = replace(call_data, duration_ms=duration_ms)
+        if call_data.usage != reply.usage:
+            call_data = replace(call_data, usage=reply.usage)
+    else:
+        call_data = ModelCallData(
+            request=phase_request,
+            response={"content": reply.text},
+            duration_ms=duration_ms,
+            status="completed",
+            capture_level="phase_boundary",
+            usage=reply.usage,
+        )
+    return reply, call_data
+
+
+def mark_parse_failure(call_data: ModelCallData, exc: Exception) -> Exception:
+    """Attach the raw model call to a parse error without changing its type."""
+    failed = replace(
+        call_data,
+        status="failed",
+        error_type=type(exc).__name__,
+        error_message=str(exc),
+    )
+    if isinstance(exc, ContractError):
+        setattr(exc, "model_call_data", failed)
+        return exc
+    wrapped = ContractError(str(exc))
+    setattr(wrapped, "model_call_data", failed)
+    return wrapped

@@ -1,22 +1,47 @@
-"""Minimal Chat Completions adapter for OpenAI-compatible HTTPS endpoints.
+"""OpenAI-compatible Chat Completions adapter with full transport capture.
 
-This uses the Python standard library. It is not a full vendor SDK; validate
-provider compatibility before using it in a production application.
+This is a small standard-library adapter, not a complete vendor SDK. The Trace
+captures the JSON request/response bodies and parsed JSON objects, but never
+captures HTTP headers (including Authorization/API-key headers).
 """
 from __future__ import annotations
 
+import base64
 import json
+import time
 from typing import Any, Sequence
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from ..core.models import ModelCompletion, TokenUsage
+from ..core.errors import ModelCallError
+from ..core.models import ModelCallData, ModelCompletion, TokenUsage
+
+
+def _decode_body(body: bytes) -> tuple[str, str | None]:
+    try:
+        return body.decode("utf-8"), None
+    except UnicodeDecodeError:
+        # Preserve the exact bytes separately if a provider violates the
+        # expected UTF-8 JSON response contract.
+        return body.decode("utf-8", errors="replace"), base64.b64encode(body).decode("ascii")
+
+
+def _parse_json_body(body_text: str) -> Any:
+    try:
+        return json.loads(body_text)
+    except (json.JSONDecodeError, TypeError):
+        return None
 
 
 class OpenAICompatibleChatModel:
     def __init__(
-        self, *, base_url: str, model: str, api_key: str,
-        timeout_seconds: float = 45.0, temperature: float | None = 0.2,
+        self,
+        *,
+        base_url: str,
+        model: str,
+        api_key: str,
+        timeout_seconds: float = 45.0,
+        temperature: float | None = 0.2,
     ) -> None:
         if not base_url.startswith("https://"):
             raise ValueError("base_url must be HTTPS (no unencrypted API keys)")
@@ -31,35 +56,159 @@ class OpenAICompatibleChatModel:
         self.temperature = temperature
 
     def complete(
-        self, messages: Sequence[dict[str, str]], *, json_object: bool = False,
+        self,
+        messages: Sequence[dict[str, str]],
+        *,
+        json_object: bool = False,
     ) -> ModelCompletion:
         payload: dict[str, Any] = {"model": self.model, "messages": list(messages)}
         if self.temperature is not None:
             payload["temperature"] = self.temperature
         if json_object:
             payload["response_format"] = {"type": "json_object"}
+
+        request_body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        request_body = request_body_bytes.decode("utf-8")
         request = Request(
             url=self.base_url + "/chat/completions",
-            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers={"Authorization": "Bearer " + self._api_key,
-                     "Content-Type": "application/json"},
+            data=request_body_bytes,
+            headers={
+                "Authorization": "Bearer " + self._api_key,
+                "Content-Type": "application/json",
+            },
             method="POST",
         )
+
+        started = time.perf_counter()
+        response_chunks: list[bytes] = []
+        response_body_bytes: bytes | None = None
+        response_body: str | None = None
+        response_body_base64: str | None = None
+        response_payload: Any = None
+        http_status: int | None = None
+
         try:
+            # Read to EOF in chunks. There is intentionally no fixed body-size
+            # cap: a truncated provider response would violate Trace integrity.
             with urlopen(request, timeout=self.timeout_seconds) as response:
-                body = response.read(4_000_000)
+                http_status = getattr(response, "status", None)
+                while True:
+                    chunk = response.read(64 * 1024)
+                    if not chunk:
+                        break
+                    response_chunks.append(chunk)
+                response_body_bytes = b"".join(response_chunks)
         except HTTPError as exc:
-            # Do not surface the provider response body (it can contain secrets).
-            raise RuntimeError(f"Model endpoint returned HTTP {exc.code}") from None
-        except URLError as exc:
-            raise ConnectionError("Could not contact model endpoint") from exc
-        data = json.loads(body.decode("utf-8"))
-        text = data["choices"][0]["message"]["content"]
-        if not isinstance(text, str):
-            raise ValueError("Model response did not contain text content")
-        raw = data.get("usage") or {}
-        return ModelCompletion(text, TokenUsage(
-            prompt_tokens=int(raw.get("prompt_tokens") or 0),
-            completion_tokens=int(raw.get("completion_tokens") or 0),
-            total_tokens=int(raw.get("total_tokens") or 0),
-        ))
+            response_body_bytes = exc.read()
+            response_body, response_body_base64 = _decode_body(response_body_bytes)
+            response_payload = _parse_json_body(response_body)
+            call_data = ModelCallData(
+                request=payload,
+                response=response_payload,
+                request_body=request_body,
+                response_body=response_body,
+                response_body_base64=response_body_base64,
+                model=self.model,
+                http_status=exc.code,
+                duration_ms=(time.perf_counter() - started) * 1000,
+                status="failed",
+                capture_level="transport",
+                usage=TokenUsage.unavailable(),
+                transport_options={"timeout_seconds": self.timeout_seconds, "temperature": self.temperature},
+                error_type="HTTPError",
+                error_message=f"HTTP {exc.code}: {exc.reason}",
+            )
+            raise ModelCallError("Model endpoint returned an HTTP error", call_data) from None
+        except (URLError, TimeoutError, OSError) as exc:
+            partial_body = b"".join(response_chunks)
+            partial_text, partial_base64 = _decode_body(partial_body) if partial_body else (None, None)
+            partial_payload = _parse_json_body(partial_text) if partial_text is not None else None
+            call_data = ModelCallData(
+                request=payload,
+                response=partial_payload,
+                request_body=request_body,
+                response_body=partial_text,
+                response_body_base64=partial_base64,
+                model=self.model,
+                http_status=http_status,
+                duration_ms=(time.perf_counter() - started) * 1000,
+                status="failed",
+                capture_level="transport",
+                usage=TokenUsage.unavailable(),
+                transport_options={"timeout_seconds": self.timeout_seconds, "temperature": self.temperature},
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+            )
+            raise ModelCallError("Could not complete the model HTTP request", call_data) from exc
+
+        response_body, response_body_base64 = _decode_body(response_body_bytes or b"")
+        response_payload = _parse_json_body(response_body)
+        elapsed_ms = (time.perf_counter() - started) * 1000
+
+        if not isinstance(response_payload, dict):
+            call_data = ModelCallData(
+                request=payload,
+                response=response_payload,
+                request_body=request_body,
+                response_body=response_body,
+                response_body_base64=response_body_base64,
+                model=self.model,
+                http_status=http_status,
+                duration_ms=elapsed_ms,
+                status="failed",
+                capture_level="transport",
+                usage=TokenUsage.unavailable(),
+                transport_options={"timeout_seconds": self.timeout_seconds, "temperature": self.temperature},
+                error_type="InvalidJSONResponse",
+                error_message="Provider response body was not a JSON object",
+            )
+            raise ModelCallError("Model endpoint returned invalid JSON", call_data)
+
+        raw_usage = response_payload.get("usage")
+        usage_available = isinstance(raw_usage, dict)
+        raw_usage = raw_usage if usage_available else {}
+        usage = TokenUsage(
+            prompt_tokens=int(raw_usage.get("prompt_tokens") or 0),
+            completion_tokens=int(raw_usage.get("completion_tokens") or 0),
+            total_tokens=int(raw_usage.get("total_tokens") or 0),
+            reported=usage_available,
+        )
+
+        try:
+            text = response_payload["choices"][0]["message"]["content"]
+            if not isinstance(text, str):
+                raise TypeError("Model response message content must be text")
+        except (KeyError, IndexError, TypeError) as exc:
+            call_data = ModelCallData(
+                request=payload,
+                response=response_payload,
+                request_body=request_body,
+                response_body=response_body,
+                response_body_base64=response_body_base64,
+                model=response_payload.get("model") or self.model,
+                http_status=http_status,
+                duration_ms=elapsed_ms,
+                status="failed",
+                capture_level="transport",
+                usage=usage,
+                transport_options={"timeout_seconds": self.timeout_seconds, "temperature": self.temperature},
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+            )
+            raise ModelCallError("Model response did not contain text content", call_data) from exc
+
+        call_data = ModelCallData(
+            request=payload,
+            response=response_payload,
+            request_body=request_body,
+            response_body=response_body,
+            response_body_base64=response_body_base64,
+            model=response_payload.get("model") or self.model,
+            http_status=http_status,
+            duration_ms=elapsed_ms,
+            status="completed",
+            capture_level="transport",
+            usage=usage,
+            transport_options={"timeout_seconds": self.timeout_seconds, "temperature": self.temperature},
+        )
+        return ModelCompletion(text=text, usage=usage, call_data=call_data)

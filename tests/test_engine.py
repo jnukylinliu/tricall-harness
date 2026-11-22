@@ -157,7 +157,8 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(len(result.steps), 1)
         self.assertEqual(calls, [1])
         self.assertEqual(result.steps[0].error_type, "ValueError")
-        self.assertNotIn("secret 123", json.dumps(result.to_dict()))
+        self.assertIn("secret 123", result.execution_trace.steps[0].error_message)
+        self.assertNotIn("secret 123", json.dumps([event.details for event in result.trace]))
 
     def test_step_budget_stops_replan(self):
         harness, _, _ = self.make(

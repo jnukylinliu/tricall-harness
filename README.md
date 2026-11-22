@@ -2,7 +2,7 @@
 
 **A foundational design philosophy for general-purpose Agent Harnesses.**
 
-[简体中文](README.zh-CN.md) · [Installation](docs/INSTALLATION.md) · [Architecture](docs/ARCHITECTURE.md) · [Contracts](docs/CONTRACTS.md) · [Roadmap](docs/ROADMAP.md) · [Technical Article](https://dev.to/sentimentxai/tricall-harness-separating-llm-planning-execution-control-and-evidence-evaluation-in-python-11p9)
+[简体中文](README.zh-CN.md) · [Installation](docs/INSTALLATION.md) · [Architecture](docs/ARCHITECTURE.md) · [Contracts](docs/CONTRACTS.md) · [Observability](docs/OBSERVABILITY.md) · [Roadmap](docs/ROADMAP.md) · [Technical Article](https://dev.to/sentimentxai/tricall-harness-separating-llm-planning-execution-control-and-evidence-evaluation-in-python-11p9)
 
 This repository provides a reusable, domain-independent Python implementation. Application developers supply trusted Tools, Skills, Retrievers, data sources, algorithms, and professional criteria; the Harness supplies the shared execution lifecycle.
 
