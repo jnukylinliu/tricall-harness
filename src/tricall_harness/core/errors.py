@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from .models import ModelCallData, RunTrace, TraceEvent
+    from .models import ModelCallData, RunResult, RunTrace, TraceEvent
 
 
 class TriCallError(Exception):
@@ -23,6 +23,15 @@ class ModelCallError(TriCallError):
         super().__init__(message)
 
 
+class TraceExportError(TriCallError):
+    """Export failed after a completed run; the original RunResult is retained."""
+
+    def __init__(self, run_id: str, run_result: RunResult):
+        self.run_id = run_id
+        self.run_result = run_result
+        super().__init__(f"Trace export failed (run_id={run_id}); see chained exception")
+
+
 class PhaseExecutionError(TriCallError):
     """A Planner, Evaluator or Answer component failed.
 
@@ -36,9 +45,12 @@ class PhaseExecutionError(TriCallError):
         run_id: str,
         trace: tuple[TraceEvent, ...],
         execution_trace: RunTrace | None = None,
+        trace_export_error: Exception | None = None,
     ):
         self.phase = phase
         self.run_id = run_id
         self.trace = trace
         self.execution_trace = execution_trace
-        super().__init__(f"{phase} failed (run_id={run_id}); see chained exception")
+        self.trace_export_error = trace_export_error
+        suffix = "; trace export also failed" if trace_export_error is not None else ""
+        super().__init__(f"{phase} failed (run_id={run_id}){suffix}; see chained exception")

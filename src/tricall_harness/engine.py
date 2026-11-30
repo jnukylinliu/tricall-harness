@@ -6,7 +6,7 @@ import uuid
 from collections.abc import Sequence
 from typing import Any, Callable, Iterable
 
-from .core.errors import ContractError, ModelCallError, PhaseExecutionError
+from .core.errors import ContractError, ModelCallError, PhaseExecutionError, TraceExportError
 from .core.models import (
     AdmissionTrace,
     AgentRequest,
@@ -22,7 +22,7 @@ from .core.models import (
     TokenUsage,
 )
 from .control.policies import HarnessConfig
-from .core.ports import Answerer, Evaluator, Planner
+from .core.ports import Answerer, Evaluator, Planner, TraceExporter
 from .capabilities.registry import CapabilityRegistry
 from .control.admission import Admission, PythonReplanner
 from .runtime.executor import RuntimeExecutor
@@ -48,12 +48,14 @@ class TriCallHarness:
         answerer: Answerer,
         registry: CapabilityRegistry,
         config: HarnessConfig | None = None,
+        trace_exporter: TraceExporter | None = None,
     ) -> None:
         self.planner = planner
         self.evaluator = evaluator
         self.answerer = answerer
         self.registry = registry
         self.config = config or HarnessConfig()
+        self.trace_exporter = trace_exporter
 
     def run(
         self,
@@ -187,11 +189,20 @@ class TriCallHarness:
                     stop_reason=current_stop_reason,
                     duration_ms=(time.perf_counter() - started) * 1000,
                 )
+                export_error: Exception | None = None
+                if self.trace_exporter is not None:
+                    try:
+                        self.trace_exporter.export(partial_trace)
+                    except Exception as export_exc:
+                        # Preserve the original model/phase failure and expose
+                        # the secondary persistence error separately.
+                        export_error = export_exc
                 raise PhaseExecutionError(
                     phase,
                     run_id,
                     trace.snapshot(),
                     execution_trace=partial_trace,
+                    trace_export_error=export_error,
                 ) from exc
 
         planner_result, _planner_call_id = call_phase(
@@ -390,7 +401,7 @@ class TriCallHarness:
             stop_reason=stop_reason,
             duration_ms=duration_ms,
         )
-        return RunResult(
+        result = RunResult(
             run_id=run_id,
             answer=answer,
             stop_reason=stop_reason,
@@ -401,3 +412,11 @@ class TriCallHarness:
             duration_ms=duration_ms,
             execution_trace=execution_trace,
         )
+        if self.trace_exporter is not None:
+            try:
+                self.trace_exporter.export(execution_trace)
+            except Exception as exc:
+                # Do not make a completed Agent result inaccessible if saving
+                # its trace fails. Expose it on the export exception.
+                raise TraceExportError(run_id, result) from exc
+        return result

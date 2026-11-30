@@ -1,7 +1,9 @@
 """TriCall Harness — A boundary-based Harness philosophy."""
 from .core.context import CompactContextBuilder, ContextLimits
+from .core.ports import TraceExporter
+from .exporters import JsonFileTraceExporter
 from .engine import TriCallHarness
-from .core.errors import ContractError, ModelCallError, PhaseExecutionError, TriCallError
+from .core.errors import ContractError, ModelCallError, PhaseExecutionError, TraceExportError, TriCallError
 from .core.models import (
     AdmissionTrace,
     AgentRequest,
@@ -34,10 +36,10 @@ from .capabilities.registry import CapabilityRegistry
 __all__ = [
     "AdmissionTrace", "AgentRequest", "CapabilityRegistry", "CapabilitySpec",
     "ChatMessage", "CompactContextBuilder", "ContextLimits", "ContractError",
-    "Evaluation", "EvaluationTrace", "HarnessConfig", "LLMCallTrace",
+    "Evaluation", "EvaluationTrace", "HarnessConfig", "JsonFileTraceExporter", "LLMCallTrace",
     "ModelCallData", "ModelCallError", "PhaseExecutionError", "PhaseResponse",
     "PlanStep", "PromptAnswerer", "PromptEvaluator", "PromptPlanner",
     "ReplanTrace", "RetryPolicy", "RunResult", "RunTrace", "StageStatistics",
     "StepAttemptTrace", "StepOutcome", "StepProposal", "StepTrace", "TokenUsage",
-    "TraceEvent", "TraceSummary", "TriCallError", "TriCallHarness",
+    "TraceEvent", "TraceExporter", "TraceExportError", "TraceSummary", "TriCallError", "TriCallHarness",
 ]

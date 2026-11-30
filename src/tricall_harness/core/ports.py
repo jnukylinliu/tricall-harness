@@ -1,10 +1,11 @@
 """Dependency inversion: applications supply phase implementations."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Protocol, Sequence
 
 from .models import (
-    AgentRequest, CapabilitySpec, Evaluation, ModelCompletion, PhaseResponse, StepOutcome, StepProposal,
+    AgentRequest, CapabilitySpec, Evaluation, ModelCompletion, PhaseResponse, RunTrace, StepOutcome, StepProposal,
 )
 
 
@@ -34,3 +35,9 @@ class Answerer(Protocol):
         self, request: AgentRequest, outcomes: Sequence[StepOutcome],
         evaluations: Sequence[Evaluation], stop_reason: str,
     ) -> str | PhaseResponse[str]: ...
+
+
+class TraceExporter(Protocol):
+    """Application-owned destination for a complete or partial execution trace."""
+
+    def export(self, trace: RunTrace) -> Path: ...

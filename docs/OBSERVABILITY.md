@@ -120,3 +120,38 @@ unchanged; `PhaseResponse` and `ModelCompletion` gained optional trace metadata.
 This is in-memory capture and JSON export. Persistence, rotation, a hosted
 observability UI, and distributed trace propagation are intentionally outside
 this change. Applications choose where and how long to store the exported JSON.
+
+
+## Optional JSON file persistence
+
+The Core does **not** write files unless the host explicitly supplies an
+exporter. This keeps the Harness independent of filesystem policy:
+
+```python
+from tricall_harness import JsonFileTraceExporter, TriCallHarness
+
+harness = TriCallHarness(
+    planner=planner,
+    evaluator=evaluator,
+    answerer=answerer,
+    registry=registry,
+    trace_exporter=JsonFileTraceExporter(directory="./trace_logs"),
+)
+result = harness.run("Analyze the request")
+# A full, UTF-8 JSON trace is now in trace_logs/run_<result.run_id>.json.
+```
+
+Every normal run is saved exactly as `result.execution_trace.to_json(indent=2)`.
+A failed Planner/Evaluator/Answer phase also saves the partial failed trace
+before raising `PhaseExecutionError`. The original phase error is preserved even
+if the export fails; the secondary error is in `exc.trace_export_error`.
+
+A successful run with a persistence failure raises `TraceExportError` with
+`exc.run_result` preserving the completed outcome. Export files are written
+through an fsynced temporary file in the destination directory and `os.replace`.
+No `.tmp` files are intentionally left after failed writes. An existing same-ID
+trace is refused instead of being deliberately overwritten. One run is one file.
+
+The exported trace may contain user-provided text, tool results, and prompts.
+Only use an authorized storage directory and do not commit trace output to
+GitHub. This exporter does not implement retention or rotation.
