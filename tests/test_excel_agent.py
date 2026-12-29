@@ -415,7 +415,9 @@ class ExcelHarnessTests(Fixture):
                 else:
                     self.assertEqual(session.saved_receipts, [])
                 self.assertEqual(result.usage.total_tokens, 0)
-                json.dumps(result_details(result))
+                details = result_details(result)
+                self.assertIsNone(details["model_tokens_reported"])
+                json.dumps(details)
 
     def test_cli_lists_english_cases_without_model_or_workspace(self):
         buffer = io.StringIO()

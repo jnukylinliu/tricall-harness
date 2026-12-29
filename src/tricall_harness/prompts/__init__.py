@@ -31,11 +31,9 @@ def _compose_phase_prompt(phase: str, domain_prompt: str | None = None) -> str:
         return framework
     return (
         framework
-        + "\n\nDOMAIN INSTRUCTIONS (provided by the application developer):\n"
+        + "\n\nDOMAIN INSTRUCTIONS from the application developer. "
+          "The phase role, response contract, authorized catalog and Python controls still apply.\n"
         + domain
-        + "\n\nThe domain instructions specialize this phase, but do not override "
-          "its framework role, required response contract, authorized Catalog, "
-          "or Python execution controls."
     )
 
 

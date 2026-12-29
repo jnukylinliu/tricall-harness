@@ -1,152 +1,101 @@
 # TriCall Harness
 
-**一种面向通用 Agent Harness 的基础设计思想。**
+[English](README.md) · [安装与独立接入](docs/INSTALLATION.md) · [架构说明](docs/ARCHITECTURE.md) · [行为契约](docs/CONTRACTS.md) · [耗时与追踪](docs/OBSERVABILITY.md) · [开发路线](docs/ROADMAP.md) · [英文技术文章](https://dev.to/sentimentxai/tricall-harness-separating-llm-planning-execution-control-and-evidence-evaluation-in-python-11p9)
 
-[English](README.md) · [安装与独立接入](docs/INSTALLATION.md) · [架构说明](docs/ARCHITECTURE.md) · [行为契约](docs/CONTRACTS.md) · [开发路线](docs/ROADMAP.md) · [英文技术文章](https://dev.to/sentimentxai/tricall-harness-separating-llm-planning-execution-control-and-evidence-evaluation-in-python-11p9)
+**让 Agent 在看到工具的执行结果后，决定下一步该做什么。** 你提供模型、业务规则和 Python 函数。TriCall 检查调用权限、执行函数，并把结果交给模型。模型据此判断能否回答、还需补查什么，或者哪些信息目前无法获得。
 
-本仓库提供可复用、与领域业务解耦的 Python 实现。应用开发者提供可信的 Tools、Skills、Retrievers、数据源、业务算法与专业标准，Harness 负责共用的执行主链。
+TriCall 提供一套通用的 Agent 执行框架设计，本仓库是它的 Python 参考实现。目前处于早期 Alpha 阶段（`0.1.0a1`），核心包仅依赖 Python 标准库。
 
-> **让 LLM 处理语义的不确定性，让领域专家定义专业智能，让 Python 控制执行，并由独立的 Evaluator 在实际证据出现后进行评估，再交给 Answer。**
+## 先跑通离线示例
 
-**当前阶段：** 早期 Alpha。`0.1.0a1` 仍是未发布的打包版本号。本文描述的工作区实现与验证结果不代表新的 Release，也不证明生产级质量。
+使用 Python 3.10 或更高版本，在仓库根目录运行。示例无需 API 密钥，也无需下载模型。
 
-## 一、三问职责与执行后的证据评估
+```bash
+python -m pip install -e .
+python examples/basic_demo.py
+```
+
+你会看到 **`Record A totals 5.`** 和一份耗时报告。[示例](examples/basic_demo.py)使用预设的模型回复，实际调用 Python 函数。用户只提供了标签 `sample`，想知道对应记录的数值之和。
+
+| 轮次 | 实际调用 | Evaluator 根据结果作出的判断 |
+| --- | --- | --- |
+| 1 | 检索器 `find_records` | 找到编号 `A`，还需读取这条记录。 |
+| 2 | 工具 `read_record` | 得到数值 `[2, 3]`，还需求和。 |
+| 3 | 技能 `total` | 得到结果 `5`，可以回答。 |
+
+第一轮查到记录编号，第二轮才取得数值。此时，Evaluator 就能提出参数完整的求和请求。每次执行前，Python 都会检查该请求能否执行。
+
+## 三问如何协作
 
 ```mermaid
 flowchart TD
-    P["Planner（LLM）"] --> C["Admission（Python）：初始提议准入"]
-    C --> R["Runtime：已注册能力"]
-    R --> E["Evaluator（LLM）"]
-    E -->|提出补充步骤| RP["PythonReplanner：补充步骤准入"]
-    RP -->|获准的补充步骤| R
-    RP -->|没有可执行的步骤| A["Answer（LLM）"]
-    E -->|证据充分或无补充步骤| A
+    P["Planner"] --> C["Python 准入检查"]
+    C --> R["Runtime"]
+    R --> E["Evaluator"]
+    E -->|提出补查| D["Python 准入检查"]
+    D -->|获准执行| R
+    D -->|没有可执行步骤| A["Answer"]
+    E -->|证据充分或无法补查| A
 ```
 
-**不存在简单问题绕过三问的捷径。** 正常完成的运行保留三种语义职责：Planner 与 Answer 各执行一次，每轮执行后调用 Evaluator，即使该轮没有获准步骤也会评估。三问并不意味着固定三次 API 调用。
+- **Planner 负责规划。** 理解用户意图，从当前允许使用的能力中选择调用。
+- **Evaluator 负责评估。** 根据实际参数、输出、执行状态和业务质量规则判断证据是否充分。需要补查时，把调用写入 [`additional_steps`](docs/CONTRACTS.md#5-default-planner-and-evaluator-json-contracts)。只在理由里写“需要补查”不会触发执行。
+- **Answer 负责回答。** 根据已取得的证据回答问题，并说明还有哪些信息缺失。
 
-- **Planner** 理解意图，选择或组合现有、已授权的能力；不能发明 Handler、业务算法、事实或可信步骤 ID。
-- **Admission（Python）与 Runtime** 先对 Planner 的初始提议进行准入校验、可信步骤 ID 分配、Scope、参数、去重和预算检查，再按顺序执行获准步骤。
-- **PythonReplanner（Python）** 是 Evaluator 之后可选的补充执行分支，对 Evaluator 提出的 `additional_steps` 复用相同的 Python 准入规则，并非额外的 LLM 规划阶段。当前实现对初始与补充提议均复用 `PythonReplanner.admit()`。
-- **Evaluator** 接收有界的最近对话历史与真实执行证据。`StepOutcome.arguments` 保存获准的实际输入，与状态和输出一起供评估。Evaluator 可以根据前序执行返回的值提出后续步骤，仍须通过 Python 准入；Handler 的 `completed` 状态不自动等于业务证据充分。
-- **Domain** 定义数据标准、专业算法、质量标记与完成标准。Skill 内部可以包含复杂的数据获取、计算和校验，对 Harness 暴露一个明确的调用接口。
-- **Answer** 基于执行证据组织表达并说明缺口。应同时查看 `result.sufficient` 与 `result.stop_reason`，不能只看回答文字。
+默认的 `Agent` 用同一个模型承担三种职责，简单问题也走完整流程。上面的示例共调用模型 **5 次**，包括 1 次规划、3 次评估和 1 次回答。Python 负责准入、去重、分配步骤编号和控制预算。默认最多允许 3 轮补查，阶段失败或预算耗尽可能中断流程。
 
-Retriever 可以在这一设计中提供 RAG 证据。目前没有实验证明该设计普遍具有准确率、成本或延迟优势。
+## 接入自己的业务
 
-## 二、当前实现与示例
-
-`PromptPlanner`、`PromptEvaluator`、`PromptAnswerer` **均已支持 `domain_prompt=`**。框架职责与响应契约保存在三个打包的 Markdown Prompt 中，Domain 指令补充专业任务要求；wheel 包含这些资源与 `py.typed`。
-
-| 示例 | 已实现范围 |
-| --- | --- |
-| [Retail v1](examples/retail_inventory/README.md) | 三个只读 Tool、一个缺货风险 Skill；固定合成数据、质量标记、scripted/live 案例与补充执行路径。 |
-| [Excel v0.2](examples/excel_agent/README.md) | 对宿主明确选定的 `.xlsx` 文件提供五个读取 Tool、两个写入 Skill；支持英文自由任务 `--question`、连续交互 `--interactive`、保存版本与有界历史，每个任务仍经过三问。 |
-
-`examples/` 是演示代码的位置，**不是第三方应用必须放置的位置**。业务 Domain 可以保留在自己的项目中，通过安装后的包接入。详见[安装与独立应用接入](docs/INSTALLATION.md)。
-
-| 包内位置 | 职责 |
-| --- | --- |
-| `engine.py`、`core/` | 主链、类型化结果、有界 Context、Trace 与阶段契约 |
-| `planner/`、`evaluator/`、`answer/` | 默认三问语义阶段 |
-| `control/`、`runtime/`、`capabilities/` | 准入、策略、执行与能力注册 |
-| `prompts/`、`adapters/` | 打包的框架 Prompt 与可选模型适配器 |
-
-## 三、离线快速运行
-
-要求 **Python 3.10+**，从仓库根目录执行。完整的 **125 项测试要求在同一 Python 环境安装项目与 Excel requirements**；仅执行 `pip install -e .` 不会安装 Excel 依赖。
-
-```powershell
-python -m pip install -e .
-python -m pip install -r examples/excel_agent/requirements.txt
-python examples/basic_demo.py
-python -m examples.retail_inventory.run --mode scripted --case replan --details
-python -m examples.excel_agent.run --init-demo
-python -m examples.excel_agent.run --mode scripted --case inspect --details
-python -m unittest discover -s tests -v
-```
-
-Core 没有必需的第三方运行依赖；Excel requirements 增加 `openpyxl` 与 `defusedxml`。初始化会将合成输入复制到 `excel_workspace/input`，上面的 `inspect` 案例只读取它们。需要演示已明确授权的离线写入时，可运行：
-
-```powershell
-python -m examples.excel_agent.run --mode scripted --case batch_report --allow-write --details
-```
-
-该命令会生成新的工作簿副本。基础 Demo 使用确定性的阶段实现；Retail 与 Excel 的 scripted 案例通过真实公开阶段类消费固定模型回复。这些运行验证执行与集成，**不验证真实模型的语言理解或推理能力**。
-
-## 四、通过公共 API 组装应用
-
-下面是使用既有 Retail Domain 的完整离线代码，安装完成后可从仓库根目录运行：
+安装后可在仓库根目录运行以下代码。它展示了[单文件模板](examples/basic_demo.py)中需要按业务替换的部分。
 
 ```python
-from tricall_harness import (
-    HarnessConfig, PromptAnswerer, PromptEvaluator, PromptPlanner, TriCallHarness,
-)
-from examples.retail_inventory.cases import CASES
-from examples.retail_inventory.domain import build_registry
-from examples.retail_inventory.prompts import (
-    ANSWER_PROMPT, EVALUATOR_PROMPT, PLANNER_PROMPT,
-)
-from examples.retail_inventory.run import ScriptedChatModel
+from examples.basic_demo import DemoModel, find_records, read_record, total
+from tricall_harness import Agent
 
-case = CASES["replan"]
-model = ScriptedChatModel(case.replies)
-harness = TriCallHarness(
-    planner=PromptPlanner(model, domain_prompt=PLANNER_PROMPT),
-    evaluator=PromptEvaluator(model, domain_prompt=EVALUATOR_PROMPT),
-    answerer=PromptAnswerer(model, domain_prompt=ANSWER_PROMPT),
-    registry=build_registry(),
-    config=HarnessConfig(max_replans=2, max_steps_per_round=5, max_total_steps=10),
+agent = Agent(
+    model=DemoModel(),
+    domain_prompt="Use only the supplied records.",
+    planner_prompt="Find the record key before reading an unknown record.",
+    evaluator_prompt="For a sum, require the matching record and the total skill result.",
+    answer_prompt="Include the record key and the result.",
+    retrievers=[find_records],
+    tools=[read_record],
+    skills=[total],
+    trace_level="minimal",
 )
-result = harness.run(
-    case.question, history=(), allowed_scopes=(), allow_side_effects=False,
-)
-print([(step.name, step.arguments, step.status) for step in result.steps])
-print([(item.sufficient, item.reason) for item in result.evaluations])
-print(result.answer)
-print(result.sufficient, result.stop_reason)
+result = agent.run("What is the sum for the record labeled sample?")
+print(result.answer, result.stop_reason)
+print(result.report())
 ```
 
-`register_tool`、`register_skill`、`register_retriever` 的参数形式为 `(name, handler, *, description, scope="public", read_only=True)`；三个阶段构造器接受 `(model, context=None, *, domain_prompt=None)`。`history` 接收 `ChatMessage` 对象。Domain Prompt 不替代 Python 授权，也不会引入强制的 Core 业务否决层。
+1. **接入模型。** 把 `DemoModel()` 换成本地或云端[模型适配器](docs/CONTRACTS.md#2-phase-ports-prompts-and-model-adapter)。示例模型只能回放这段对话。
+2. **注册能力。** 用 Retriever 检索资料，用 Tool 执行操作，用 Skill 封装专业计算或业务流程。三个列表按需填写，框架通过函数名、参数和文档字符串生成能力目录。列表中的函数必须公开且只读。私有能力或写操作请用 [`registry=`](docs/CONTRACTS.md#3-run-inputs-scope-and-side-effect-gates) 显式注册。
+3. **定义完成标准。** 用 `domain_prompt` 写共用规则，用三个阶段的提示词分别说明如何选能力、需要哪些证据、怎样回答。数据、业务算法、质量标准和权限由你的应用管理。
 
-独立应用可将示例导入替换为自己的 Domain 模块。wheel 安装、资源校验与仓库外 Retail 使用方式见[安装指南](docs/INSTALLATION.md)。
+只有 `model` 必填。独立开发时，[安装 wheel](docs/INSTALLATION.md) 并将模板复制到自己的项目中。wheel 已包含框架提示词，上面代码中的 `examples` 需要从源码目录导入。要自定义阶段实现，可以直接使用 [`TriCallHarness`](docs/ARCHITECTURE.md)。
 
-## 五、真实模型与英文 Excel 任务
+## 如何判断一次运行的结果
 
-沿用已经配置的 `TRICALL_API_KEY`、`TRICALL_BASE_URL`、`TRICALL_MODEL` 环境变量。可选的 `OpenAICompatibleChatModel` 适配器要求 HTTPS Chat Completions，并为 Planner/Evaluator 请求 JSON-object 响应；不同服务商的支持可能不同，框架不会自动读取 `.env`。live 会调用服务商 API，可能产生费用；Excel 会将所选工作簿的相关证据发送给该服务商。
+| 查看什么 | 能看出什么 |
+| --- | --- |
+| `result.steps` | 实际执行的步骤、参数、状态和输出。即使调用完成，业务结果仍可能是失败。 |
+| `result.sufficient`、`result.stop_reason` | 流程为什么停止。Evaluator 可能误判，仍需对照执行结果检查答案。 |
+| `result.report()`、`result.metrics.to_dict()` | 各阶段耗时、模型调用次数、Token 统计覆盖情况和重试次数。示例里的 `?` 表示模型没有报告用量。 |
 
-初始化样例工作簿后，可执行以下命令；Excel 任务文字保持英文：
+- **预算与上下文。** [调用次数、Token 和时间上限](docs/CONTRACTS.md#7-runtime-outcomes-retries-and-effects)按需开启。预算耗尽时，`answer` 可能为空。[上下文限制](docs/CONTRACTS.md#9-history-and-bounded-model-context)影响模型看到的内容，应用仍保留原始执行结果。
+- **写操作。** 函数在宿主进程中顺序执行。写操作须声明 `read_only=False`，具备可见的权限范围，并由应用开启 `allow_side_effects=True`。用户身份和资源授权由应用检查。框架不会自动重试或回滚写操作。
+- **数据留存。** [执行追踪](docs/OBSERVABILITY.md)默认为 `full`，可能保留提示词和业务数据。模板使用 `minimal`。关闭追踪后，返回结果仍包含业务数据。
 
-```powershell
-python -m examples.retail_inventory.run --mode live --case stockout --details
-python -m examples.excel_agent.run --mode live --files "input/sales_north.xlsx" --question "Inspect sales_north and list the worksheet names and headers. Do not modify files."
-python -m examples.excel_agent.run --mode live --files "input/sales_north.xlsx" --interactive
-```
+## 示例与验证
 
-Excel 默认只读，宿主增加 `--allow-write` 才授权写入。在连续交互进程中，该标志对整个会话的已注册写入 Skill 生效。所选文件范围保持固定，后续轮次沿用保存版本和最近对话历史。写任务和会话命令见 [Excel 说明](examples/excel_agent/README.md)。
+| 从这里开始 | 可以验证什么 |
+| --- | --- |
+| [零售库存](examples/retail_inventory/README.md) | 用固定的合成数据检查缺货风险计算，以及库存过期、销量缺失时的处理。 |
+| [Excel Agent](examples/excel_agent/README.md) | 检查指定工作簿，按授权保存带版本的副本。需单独安装 Excel 依赖。 |
+| [独立接入测试](docs/EXTERNAL_TESTING.zh-CN.md) | 在干净环境里安装包，在仓库外搭建自己的小应用。 |
 
-## 六、执行边界与当前限制
+运行 `python -m examples.retail_inventory.evaluate` 可离线检查评测流程。[真实模型评测](examples/retail_inventory/EVALUATION.md)分别记录证据覆盖、评估判断和回答质量。一次 [Excel 测试](examples/excel_agent/EVALUATION.md)中，Evaluator 接受了引用错误列的公式。随后保持提示词不变，在新会话中复测成功。这些结果不足以证明框架在准确率、成本或延迟上具有普遍优势。
 
-- 默认 `run(..., allow_side_effects=False)`。`read_only=False` 的能力必须同时获得 `allow_side_effects=True` 与可见 Scope；`public` 总是包含在范围中，其他 Scope 必须精确出现在 `allowed_scopes` 序列内，例如 `("excel.write",)`。Scope 与只读元数据是应用的可信声明，不是操作系统沙箱、用户认证或逐动作审批系统。
-- Runtime 以宿主进程权限调用可信 Handler，按顺序执行；有限重试仅适用于声明为只读的能力。尚未实现任意同步 Handler 的强制取消或持久化恢复。
-- Catalog 描述尚不提供完整输入 JSON Schema。Context 按确定性字符预算组织信息，历史与证据可能被截断。业务算法、质量标准由 Domain 负责，Evaluator 仍可能误判。
-- `RunResult` 包含步骤、评估、答案、停止原因、Trace、模型上报 Usage 与耗时。默认 Trace 不包含原始问题、参数和输出；`RunResult.to_dict()` 包含实际参数与输出。
-- Excel 能写入公式文本，但不重算公式缓存。文件已保存且能重新打开，不等于公式已得到数值计算。
+使用在线模型时，在当前终端中设置 `TRICALL_API_KEY`、`TRICALL_BASE_URL` 和 `TRICALL_MODEL`，然后运行 `python examples/live_openai_compatible.py`。仓库中的 `.env.example` 仅作配置参考，示例不会自动加载 `.env` 文件。可选适配器使用 HTTPS Chat Completions 接口，为 Planner 和 Evaluator 请求 JSON 对象。在线调用会向服务商发送提示词和选定的执行证据，可能产生费用。
 
-精确边界见[行为契约](docs/CONTRACTS.md)与[安全说明](SECURITY.md)。
-
-## 七、验证记录
-
-截至 **2026-11-04** 的记录：
-
-| 环境／证据 | 已通过内容 | 范围 |
-| --- | --- | --- |
-| 维护者较早提供的 Windows 输出，解释器未记录 | 125/125 项测试 | 历史完整测试记录，不能据此归属为 Python 3.10.9。 |
-| Linux、Python 3.12.14 | 针对修复后源代码分发包所构建并安装的 wheel，125/125 项离线测试通过 | 打包与确定性回归覆盖。 |
-| 维护者 Windows、Python 3.10.9 | 普通 wheel 安装，仓库外 Retail `verify_install.py` 与 CLI `replan` 通过 | 导入来源、公共 API、三个框架 Prompt、`py.typed` 与 scripted 补充路径；并非该环境完整运行了 125 项测试。 |
-
-示例评测文档记录了少量历史真实模型运行，其中有失败案例。Excel 公式任务曾被误判为充分，随后在**未修改 Prompt**的情况下独立复测成功。这些观察不能形成自由任务或连续交互的成功率结论。当前暂停调 Prompt，本次文档同步不新增真实模型验证结论。可复现的模型质量评测仍属于后续工作，见[开发路线](docs/ROADMAP.md)。
-
-## 八、贡献与许可证
-
-TriCall 独立开发；私有 SentimentX 的代码、Prompt、数据与历史不作为依赖或公共项目输入。贡献前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)、[AGENTS.md](AGENTS.md) 和 [SECURITY.md](SECURITY.md)。普通提交不要求升级版本号或发布 Release。许可证为 [MIT](LICENSE)。
+[安装与验证记录](docs/INSTALLATION.md#7-verified-environments-and-limits) · [贡献说明](CONTRIBUTING.md) · [开发规范](AGENTS.md) · [安全说明](SECURITY.md) · [MIT 许可证](LICENSE)

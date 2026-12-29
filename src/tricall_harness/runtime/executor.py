@@ -12,7 +12,7 @@ from ..core.models import (
     StepOutcome,
     StepTrace,
 )
-from ..control.policies import RetryPolicy
+from ..control.policies import RetryPolicy, RunBudget
 from ..capabilities.registry import CapabilityRegistry
 from ..core.trace import TraceRecorder, utc_now
 
@@ -36,6 +36,7 @@ class RuntimeExecutor:
         trace: TraceRecorder,
         allow_side_effects: bool = False,
         round_index: int = 0,
+        budget: RunBudget | None = None,
     ) -> StepOutcome:
         step_started_at = utc_now()
         step_started = time.perf_counter()
@@ -75,12 +76,15 @@ class RuntimeExecutor:
         trace.record("step_started", step_id=step.step_id, kind=step.kind, name=step.name)
         attempt_records: list[StepAttemptTrace] = []
         attempts = 0
+        if budget is not None:
+            budget.check()
         while True:
             attempts += 1
             attempt_started_at = utc_now()
             attempt_started = time.perf_counter()
             try:
-                output = cap.handler(**step.arguments)
+                # Handlers may edit nested inputs before raising. Retry the admitted values.
+                output = cap.handler(**copy.deepcopy(arguments_snapshot))
                 # The existing Runtime contract requires JSON-serializable output.
                 output_snapshot = self._json_snapshot(output)
                 attempt_duration = (time.perf_counter() - attempt_started) * 1000
@@ -137,7 +141,7 @@ class RuntimeExecutor:
                     error_type=type(exc).__name__,
                     error_message=str(exc),
                 ))
-                if self.retry.should_retry(
+                if (budget is None or not budget.expired()) and self.retry.should_retry(
                     exc, attempt=attempts, read_only=cap.spec.read_only
                 ):
                     trace.record(

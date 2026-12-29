@@ -1,10 +1,6 @@
-# TriCall Retail Inventory v1 — Example 01
+# Retail inventory example · v1
 
-**Purpose:** demonstrate an independent, bounded Domain using the public
-TriCall Harness interfaces. The application supplies registered capabilities and
-three Domain Prompts to `PromptPlanner`, `PromptEvaluator` and `PromptAnswerer`.
-Its composition lives in [run.py](run.py); its business logic lives in
-[domain.py](domain.py).
+[run.py](run.py) passes the model, three prompts and an explicit registry to `Agent`. [domain.py](domain.py) owns all business logic.
 
 All SKUs, quantities, sales and arrivals are fictional. The scenario clock is
 fixed at `2026-11-03T10:00:00+08:00`. Even in live-model mode, the data comes from
@@ -26,9 +22,7 @@ Domain handlers compute the scenario and mark stale or missing inputs. The
 LLM Evaluator applies the supplied Domain instructions to the resulting evidence;
 Core does not replace its decision with a Python business-quality veto.
 
-This is the formal Retail v1 baseline. It uses the existing `domain_prompt=`
-API directly. The earlier v0.1 draft's model wrapper and quality-veto approach
-are not part of this example.
+The example passes `planner_prompt`, `evaluator_prompt` and `answer_prompt` to `Agent`. See [prompts.py](prompts.py) for the selection, quality and answer rules.
 
 ## 2. Install and run tests
 
@@ -40,10 +34,10 @@ python -m pip install -e .
 python -m unittest discover -s tests -p "test_retail_inventory_example.py" -v
 ```
 
-Retail has **19 offline tests**: nine Domain checks and ten Harness integration
-checks. Its implementation adds no third-party runtime dependency to Core.
+The Retail tests cover Domain functions, Harness integration and paired evaluation.
+The offline suite needs no model weights or API key.
 
-To run the complete **125-test** repository suite, install the Excel Example's
+To run the full repository suite, install the Excel Example's
 dependencies in the same environment first:
 
 ```powershell
@@ -61,13 +55,9 @@ keep their Domain in their own project; see section 8 and the
 python -m examples.retail_inventory.run --mode scripted --case replan --details
 ```
 
-Expect `get_stock_snapshot` followed by `assess_stockout_risk`, two Evaluator
-rounds, one accepted supplemental plan, and `stop_reason: sufficient`. The
-scripted model drives the real public phase classes and Python execution path
-with predetermined responses. It does not interpret the question or assess
-evidence itself.
+Expect `get_stock_snapshot` followed by `assess_stockout_risk`. The first review requests the Skill and the second accepts its result. The CLI prints `Stop reason: sufficient`. All handlers run locally. The model replies are fixed.
 
-Other offline cases:
+Use the following cases to check multiple requirements, stale evidence and an unsupported question.
 
 ```powershell
 python -m examples.retail_inventory.run --mode scripted --case compound --details
@@ -75,9 +65,71 @@ python -m examples.retail_inventory.run --mode scripted --case stale --details
 python -m examples.retail_inventory.run --mode scripted --case unsupported --details
 ```
 
-The Retail fake model supplies synthetic Token Usage. Those values and the
-local execution timings are useful for checking plumbing, not measuring remote
-model cost or latency.
+`--details` prints the [run report](../../docs/OBSERVABILITY.md) and case evidence.
+Scripted mode uses fixed token counts and local timings. Use live measurements
+when evaluating provider usage or latency.
+
+### Compare one-call routing and final execution
+
+Run all nine cases with the [evaluation runner](evaluate.py). This offline check exercises the scoring logic with scripted replies.
+
+```powershell
+python -m examples.retail_inventory.evaluate
+```
+
+The main comparison separates three questions.
+
+| Measurement | What to inspect |
+| --- | --- |
+| Initial execution | Did the first Planner attempt produce the required evidence? A repaired plan counts separately. |
+| Full workflow | Did the executed steps cover the request, and did the final review reach the expected verdict? |
+| Answer review | Did the text preserve all required facts, handle gaps and avoid unsupported claims? Use `--details` and review the actual answers. |
+
+### Local Transformers model
+
+```powershell
+python -m examples.retail_inventory.evaluate --local-model .venv/eval-models/Qwen2.5-0.5B-Instruct --details
+python -m examples.retail_inventory.evaluate --local-model .venv/eval-models/Qwen2.5-0.5B-Instruct --compact --recover --json
+```
+
+Local mode needs PyTorch and Transformers in the chosen interpreter, plus a
+local chat tokenizer and safetensors weights. It never fetches a model. Use
+`--live` only to call the configured provider, which can incur charges. Use
+`--case stock --case stale` for a subset or `--repeat 3` for repeated trials.
+`--compact` selects experimental Chinese Domain prompts. `--recover` allows
+JSON wrappers and one correction per malformed Planner or Evaluator invocation.
+
+### Local GGUF model
+
+For local Qwen2.5-Instruct GGUF weights, the optional [worker](qwen_gguf.mjs)
+uses Node.js and a local llama.cpp binary. This example uses Windows x64,
+Node 24 and Vulkan. Install the runtime once and supply your own weights.
+The Python package and offline tests need neither Node nor a model.
+
+```powershell
+npm.cmd install --prefix .venv/eval-gguf-runtime --no-audit --no-fund --ignore-scripts --omit=optional --save-exact node-llama-cpp@3.22.5 @node-llama-cpp/win-x64-vulkan@3.22.5 @node-llama-cpp/win-x64@3.22.5
+python -m examples.retail_inventory.evaluate --gguf .venv/eval-models/Qwen2.5-7B-Instruct-Q4_K_M.gguf --max-new-tokens 384 --compare --paraphrases --details --json
+```
+
+`--node-runtime` points to the directory containing the installed `node_modules`.
+Choose a matching build with `--device vulkan`, `cpu` or `cuda`. The worker
+uses a 4,096-token context and clears history between calls. `--schema` optionally
+constrains Planner and Evaluator JSON during local GGUF decoding. The Retail
+schema fixes field names, step kinds and a string SKU. The model selects
+capability names, SKU values and verdicts. Answer remains free text.
+`--max-replans 0` retains the initial review and disables follow-up execution.
+The Retail default permits two follow-up rounds.
+
+### Comparing answers and reading results
+
+`--paraphrases` adds a second wording for every selected question. `--compare`
+generates a separate Answer from the same first-round results without any
+Evaluator feedback or later steps. It costs one extra generation when the plan
+can be parsed, including in paid `--live` mode. Both flags require a real model.
+
+Use `--json` for a structured report on stdout and `--details` for answers and admitted arguments. After the selected trials finish, a phase failure in either branch yields exit status 1. An exit status of 0 can still include incorrect decisions or answers.
+
+[Evaluation notes](EVALUATION.md) record earlier comparisons and the [retest with the revised framework prompts](EVALUATION.md#6-framework-prompt-retest). To reproduce the retest settings, replace `--compare` in the GGUF command with `--schema`, keeping `--max-new-tokens 384 --paraphrases --details --json`.
 
 ## 4. Real LLM mode
 
@@ -142,23 +194,7 @@ results; an LLM can still misinterpret or misjudge evidence.
 
 ## 7. Current verification status
 
-As of 2026-11-04:
-
-- The full 125-test suite, including Retail's 19 tests, passed on Linux /
-  Python 3.12.14 using the installed wheel and the tests and Examples from its
-  source distribution.
-- A prior maintainer-supplied Windows log records 125 passing tests; that log's
-  interpreter version was not independently established.
-- A separate Windows / Python 3.10.9 run passed ordinary wheel installation,
-  packaged-resource checks and the repository-independent Retail `replan`
-  script and CLI. This is not a 125-test run on Python 3.10.9.
-- Historical maintainer-supplied live runs covered shortage risk, stale data,
-  missing data, compound requests, raw-only requests and out-of-domain requests
-  with the reported expected outcomes. These are a small set of observations,
-  not a measured accuracy rate.
-
-See [EVALUATION.md](EVALUATION.md) for the evidence boundaries and a protocol for
-future live evaluation. No real model was called while updating these docs.
+All 35 Retail tests passed in the local Windows / Python 3.10.9 source run. The scripted `replan` CLI also passed. See [installation results](../../docs/INSTALLATION.md#7-verified-environments-and-limits) for separate wheel checks and [evaluation notes](EVALUATION.md) for local comparisons and historical model observations.
 
 ## 8. Use in an independent application
 
@@ -171,11 +207,7 @@ can run from its own directory:
 python -m retail_inventory.run --mode scripted --case replan --details
 ```
 
-The separate installation-acceptance bundle used the package name
-`retail_agent`; that changes the CLI module path to `retail_agent.run`.
-The five runtime modules were otherwise byte-identical. The application
-supplies its Domain code and uses the installed `tricall_harness` package
-through public APIs.
+Keep `qwen_gguf.mjs` next to `evaluate.py` if you plan to use the GGUF runner. The [Windows installation example](../../docs/INSTALLATION.md#4-run-retail-from-a-separate-windows-application) names its application package `retail_agent`, so its command uses `python -m retail_agent.run`.
 
 See [Installation and independent use](../../docs/INSTALLATION.md) for building
 the wheel and verifying its installation location.

@@ -1,4 +1,4 @@
-"""Run TriCall's retail Example via the SAME three public LLM phase classes.
+"""Run the retail Agent with scripted replies or a live model on synthetic data.
 
 From repo root:
     python -m examples.retail_inventory.run --mode scripted --case replan --details
@@ -12,14 +12,12 @@ import json
 import os
 from typing import Any
 
-from tricall_harness import (
-    HarnessConfig, PromptAnswerer, PromptEvaluator, PromptPlanner, TokenUsage, TriCallHarness,
-)
+from tricall_harness import Agent, HarnessConfig, TokenUsage
 from tricall_harness.adapters import ModelCompletion, OpenAICompatibleChatModel
 
 from .cases import CASES, Case
 from .domain import SCENARIO_NOW, build_registry
-from .prompts import ANSWER_PROMPT, EVALUATOR_PROMPT, PLANNER_PROMPT
+from .prompts import ANSWER_PROMPT, COMPACT_PROMPTS, EVALUATOR_PROMPT, PLANNER_PROMPT
 
 
 class ScriptedChatModel:
@@ -36,14 +34,19 @@ class ScriptedChatModel:
         return ModelCompletion(self.pending.pop(0), TokenUsage(12, 6, 18))
 
 
-def build_harness(model: Any) -> TriCallHarness:
-    """No Core edits, quality veto, hidden phase replacement or tool invention."""
-    return TriCallHarness(
-        planner=PromptPlanner(model, domain_prompt=PLANNER_PROMPT),
-        evaluator=PromptEvaluator(model, domain_prompt=EVALUATOR_PROMPT),
-        answerer=PromptAnswerer(model, domain_prompt=ANSWER_PROMPT),
+def build_harness(model: Any, *, compact: bool = False, recover: bool = False,
+                  max_replans: int = 2) -> Agent:
+    prompts = COMPACT_PROMPTS if compact else {
+        "planner_prompt": PLANNER_PROMPT,
+        "evaluator_prompt": EVALUATOR_PROMPT,
+        "answer_prompt": ANSWER_PROMPT,
+    }
+    return Agent(
+        model=model,
+        **prompts,
         registry=build_registry(),
-        config=HarnessConfig(max_replans=2, max_steps_per_round=5, max_total_steps=10),
+        config=HarnessConfig(max_replans=max_replans, max_steps_per_round=5, max_total_steps=10,
+                             allow_json_wrappers=recover, max_format_retries=int(recover)),
     )
 
 
@@ -77,13 +80,8 @@ def summary(result) -> dict[str, Any]:
             }
             for e in result.evaluations
         ],
-        "phase_events": [
-            {"phase": ev.details.get("phase"),
-             "duration_ms": ev.details.get("duration_ms"),
-             "total_tokens": ev.details.get("total_tokens")}
-            for ev in result.trace if ev.event == "phase_completed"
-        ],
-        "model_tokens_reported": result.usage.total_tokens,
+        "phase_events": [ev.details for ev in result.trace if ev.event == "phase_completed"],
+        "model_tokens_reported": result.usage.total_tokens if result.usage.reported else None,
         "duration_ms": round(result.duration_ms, 2),
     }
 
@@ -127,11 +125,12 @@ def main() -> None:
     print("\nSufficient:", result.sufficient)
     print("Stop reason:", result.stop_reason)
     if args.details:
+        print(result.report())
         print("\nRun details:")
         print(json.dumps(summary(result), ensure_ascii=False, indent=2))
     if args.mode == "scripted":
         assert not model.pending, "Scripted case reply count did not match phase calls"
-        print("\nNOTE: This validates wiring, not Planner/Evaluator model quality.")
+        print("\nNOTE: Scripted replies and token counts are fixtures for testing the integration.")
 
 
 if __name__ == "__main__":

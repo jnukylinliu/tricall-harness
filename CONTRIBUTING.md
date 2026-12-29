@@ -1,6 +1,6 @@
 # Contributing
 
-TriCall Harness is **a foundational design philosophy for general-purpose Agent Harnesses**, with a Python reference implementation. Contributions should clarify a real responsibility boundary, improve a demonstrated integration problem, or address a reproducible failure.
+TriCall is a design for general-purpose agent harnesses with a Python reference implementation. Start with a reproducible problem or a concrete application need. To try the public API without changing Core, follow the [independent application guide](docs/EXTERNAL_TESTING.md).
 
 ## Before changing code
 
@@ -12,7 +12,7 @@ Only register trusted handlers. Declare side effects accurately and document hos
 
 ## Development and verification
 
-Use Python 3.10 or newer and the same interpreter for installation and execution:
+Use Python 3.10 or newer and the same interpreter for installation and execution.
 
 ```bash
 python -m pip install -e .
@@ -21,7 +21,7 @@ python -m unittest discover -s tests -v
 python examples/basic_demo.py
 ```
 
-The Excel requirements are needed for the complete current 125-test suite. They are Example dependencies; Core and Retail do not require them.
+The full suite needs the Excel dependencies. Core and the scripted Retail tests use the standard library. Local model evaluations have [separate requirements](examples/retail_inventory/README.md#compare-one-call-routing-and-final-execution).
 
 For behavior or contract changes, add focused regression coverage. For documentation-only changes, validate links, file names, API signatures and runnable examples. Packaging changes should also verify wheel resources and sdist contents using [Installation](docs/INSTALLATION.md).
 
@@ -32,7 +32,9 @@ A scripted model checks wiring and expected execution paths. Report real-model o
 - Explain the concrete problem, the change and resulting behavior.
 - State which commands were actually run and on which Python/OS; distinguish those results from historical user reports.
 - Update affected READMEs, contracts, architecture, Example records and the unreleased changelog.
-- Review Git changes before staging. Exclude `excel_workspace/`, environments, caches, build outputs, credentials, customer workbooks and unredacted production traces.
+- Check `git status --short`, `git diff` and `git diff --cached`. Include new example files imported by tests and any runtime resources they require. Exclude `excel_workspace/`, `trace_logs/`, model weights, virtual environments, caches, builds, credentials and private workbooks.
 - Keep private SentimentX code, data, prompts and history outside this independent repository.
 
-The current version is an early Alpha implementation. Normal commits do not require a version bump, a GitHub Release or a package-index upload. Follow the maintainer's requested scope for commits and publication.
+The package is in early alpha. Maintainers decide separately when to publish a build or tag a release.
+
+中文入口　[项目说明](README.zh-CN.md) · [独立接入测试](docs/EXTERNAL_TESTING.zh-CN.md)

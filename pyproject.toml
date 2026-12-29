@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "tricall-harness"
 # Python packaging requires an internal version. Git pushes do not change it.
 version = "0.1.0a1"
-description = "A boundary-based Harness philosophy"
+description = "A Python agent harness for planning, controlled execution and evidence review"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {file = "LICENSE"}

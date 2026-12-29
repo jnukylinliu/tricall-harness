@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import json
+import math
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Generic, Literal, TypeVar
 
 from .errors import ContractError
@@ -17,20 +18,38 @@ StopReason = Literal[
     "max_replans",
     "step_budget_exhausted",
     "execution_stopped",
+    "llm_call_budget_exhausted",
+    "token_budget_exhausted",
+    "token_usage_unavailable",
+    "duration_budget_exhausted",
 ]
 TraceStatus = Literal["completed", "failed"]
+TraceLevel = Literal["off", "minimal", "standard", "full"]
 CaptureLevel = Literal["transport", "phase_boundary"]
 
 _CAPABILITY_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,127}$")
 
 
+def _check_argument_keys(value: Any) -> None:
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ContractError("All argument object keys must be strings")
+            _check_argument_keys(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _check_argument_keys(item)
+
+
 def _check_arguments(arguments: dict[str, Any]) -> None:
-    if not isinstance(arguments, dict) or not all(isinstance(k, str) for k in arguments):
+    if not isinstance(arguments, dict):
         raise ContractError("Step arguments must be an object with string keys")
     try:
+        # Reject cycles before walking nested keys. JSON would silently stringify numeric keys.
         json.dumps(arguments, allow_nan=False)
-    except (TypeError, ValueError, OverflowError) as exc:
+    except (TypeError, ValueError, OverflowError, RecursionError) as exc:
         raise ContractError("Step arguments must be finite, JSON-compatible values") from exc
+    _check_argument_keys(arguments)
 
 
 @dataclass(frozen=True)
@@ -299,15 +318,138 @@ class StageStatistics:
     invocations: int
     llm_calls: int
     token_usage: TokenUsage | None
+    duration_percent: float = 0.0
+    model_duration_ms: float = 0.0
+
+
+@dataclass(frozen=True)
+class PhaseMetrics:
+    """One semantic invocation, including failed calls and repeated evaluations."""
+
+    phase: str
+    round_index: int | None
+    status: Literal["completed", "failed", "interrupted"]
+    duration_ms: float
+    model_duration_ms: float | None
+    token_usage: TokenUsage
+    context_warnings: tuple[str, ...] = ()
+    format_retry: bool = False
 
 
 @dataclass(frozen=True)
 class TraceSummary:
+    """Content-free run metrics, available even when tracing is off."""
+
     duration_ms: float
     total_steps: int
     total_llm_calls: int
     token_usage: TokenUsage
     stages: dict[str, StageStatistics]
+    run_id: str = ""
+    status: TraceStatus = "completed"
+    stop_reason: str | None = None
+    trace_level: TraceLevel = "full"
+    total_replans: int = 0
+    total_retries: int = 0
+    total_format_retries: int = 0
+    failed_steps: int = 0
+    rejected_steps: int = 0
+    reported_llm_calls: int = 0
+    model_duration_ms: float = 0.0
+    other_duration_ms: float = 0.0
+    export_duration_ms: float | None = None
+    phases: tuple[PhaseMetrics, ...] = ()
+    usage_coverage: Literal["complete", "partial", "unavailable"] = field(init=False)
+    non_model_duration_ms: float = field(init=False)
+
+    def __post_init__(self) -> None:
+        usage = self.token_usage
+        coverage = "unavailable"
+        if usage.reported:
+            coverage = "complete"
+        elif (usage.prompt_tokens or usage.completion_tokens or usage.total_tokens
+              or any(p.token_usage.reported for p in self.phases)):
+            coverage = "partial"
+        object.__setattr__(self, "usage_coverage", coverage)
+        object.__setattr__(self, "non_model_duration_ms", max(0.0, self.duration_ms - self.model_duration_ms))
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    def estimate_cost(self, *, input_per_million: float, output_per_million: float) -> float | None:
+        """Estimate using one host-supplied rate pair. Unknown usage has no price."""
+        for rate in (input_per_million, output_per_million):
+            if type(rate) not in (int, float) or not math.isfinite(rate) or rate < 0:
+                raise ValueError("Token rates must be finite non-negative numbers")
+        usage = self.token_usage
+        if not usage.reported:
+            return None
+        return (usage.prompt_tokens * input_per_million
+                + usage.completion_tokens * output_per_million) / 1_000_000
+
+    def report(self) -> str:
+        """Render a plain-text report using only operational metrics."""
+        usage = self.token_usage
+        calls = f"LLM calls {self.total_llm_calls}  Usage {self.usage_coverage}"
+        if self.total_llm_calls:
+            calls += f"  Fully reported calls {self.reported_llm_calls}/{self.total_llm_calls}"
+        label_width = 30 if self.total_format_retries or any(
+            p.status == "interrupted" for p in self.phases
+        ) else 20
+        lines = [
+            f"TriCall  {self.run_id}  {self.status}  {self.stop_reason or '-'}",
+            f"Steps {self.total_steps}  Failed {self.failed_steps}  Rejected {self.rejected_steps}  "
+            f"Retries {self.total_retries}  Replans {self.total_replans}  Format retries {self.total_format_retries}",
+            calls,
+            "",
+            f"{'Stage':<{label_width}}{'Time ms':>11}{'Share':>9}{'Model ms':>11}"
+            f"{'Input':>10}{'Output':>10}{'Tokens':>10}",
+        ]
+
+        def row(label: str, elapsed: float, model: float | None, tokens: TokenUsage | None) -> str:
+            share = 100 * elapsed / self.duration_ms if self.duration_ms else 0
+            model_time = "-" if model is None else f"{model:.3f}"
+            counts = ("-", "-", "-")
+            if tokens is not None:
+                values = (tokens.prompt_tokens, tokens.completion_tokens, tokens.total_tokens)
+                counts = tuple(str(n) if tokens.reported else (f"{n}?" if n else "?") for n in values)
+            return (f"{label:<{label_width}}{elapsed:>11.3f}{share:>8.1f}%{model_time:>11}"
+                    + "".join(f"{n:>10}" for n in counts))
+
+        warnings = []
+        for name, stage in self.stages.items():
+            if name in ("runtime", "replanner"):
+                lines.append(row(name.title(), stage.duration_ms, None, None))
+            else:
+                for phase in self.phases:
+                    if phase.phase != name:
+                        continue
+                    label = name.title()
+                    if phase.round_index is not None:
+                        label += f" #{phase.round_index + 1}"
+                    if phase.format_retry:
+                        label += " retry"
+                    if phase.status != "completed":
+                        label += f" {phase.status}"
+                    tokens = None if phase.status == "interrupted" else phase.token_usage
+                    lines.append(row(label, phase.duration_ms, phase.model_duration_ms, tokens))
+                    if phase.context_warnings:
+                        warnings.append(f"  {label}  {', '.join(phase.context_warnings)}")
+        lines.append(row("Other", self.other_duration_ms, None, None))
+        lines.append(row("Total", self.duration_ms, self.model_duration_ms, usage))
+        lines.append(f"Outside recorded model calls {self.non_model_duration_ms:.3f} ms (includes runtime)")
+        if not usage.reported:
+            lines.append("? marks missing usage or a known subtotal from incomplete reporting.")
+        if warnings:
+            lines.extend(["Context limits reached", *warnings])
+        if self.export_duration_ms is not None:
+            lines.append(f"Trace export {self.export_duration_ms:.3f} ms (outside total)")
+        return "\n".join(lines)
+
+
+def _json_fields(record: Any) -> dict[str, Any]:
+    """Let json traverse nested records without asdict copying all the evidence again."""
+    return {item.name: getattr(record, item.name) for item in fields(record)}
 
 
 @dataclass(frozen=True)
@@ -330,12 +472,13 @@ class RunTrace:
     evaluations: tuple[EvaluationTrace, ...]
     replans: tuple[ReplanTrace, ...]
     timeline: tuple[TraceEvent, ...]
+    trace_level: TraceLevel = "full"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
     def to_json(self, *, indent: int = 2) -> str:
-        return json.dumps(self.to_dict(), ensure_ascii=False, indent=indent)
+        return json.dumps(self, default=_json_fields, ensure_ascii=False, indent=indent)
 
 
 @dataclass(frozen=True)
@@ -349,14 +492,23 @@ class RunResult:
     usage: TokenUsage
     duration_ms: float
     execution_trace: RunTrace | None = None
+    metrics: TraceSummary | None = None
+
+    def report(self) -> str:
+        """Return the run report without printing or exposing business content."""
+        if self.metrics is not None:
+            return self.metrics.report()
+        if self.execution_trace is not None:
+            return self.execution_trace.summary.report()
+        return f"TriCall  {self.run_id}  {self.stop_reason}  {self.duration_ms:.3f} ms"
 
     @property
     def sufficient(self) -> bool:
         return self.stop_reason == "sufficient"
 
     def to_dict(self) -> dict[str, Any]:
-        """Return the complete result, including the lossless execution trace."""
+        """Return the business result, including raw evidence at every trace level."""
         return asdict(self)
 
     def to_json(self, *, indent: int = 2) -> str:
-        return json.dumps(self.to_dict(), ensure_ascii=False, indent=indent)
+        return json.dumps(self, default=_json_fields, ensure_ascii=False, indent=indent)

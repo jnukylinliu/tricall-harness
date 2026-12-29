@@ -1,157 +1,62 @@
 # Execution Observability
 
-TriCall Harness records a complete, structured execution trace for every normal
-`RunResult`. The trace is also attached to `PhaseExecutionError` when a semantic
-phase fails, preserving everything captured before the failure.
-
-## Design contract
-
-- Preserve the exact messages passed to each `ChatModel.complete()` call.
-- With `OpenAICompatibleChatModel`, preserve the native JSON request payload,
-  serialized request body, parsed provider response, and raw response body.
-- Preserve the framework-parsed result separately from the provider's raw reply.
-- Preserve every admitted capability's arguments, complete output, status,
-  duration, retry attempts, and failure details.
-- Preserve each initial and supplemental Admission decision, including the
-  proposed steps, accepted steps, rejected steps, rejection reasons, and the
-  run's allowed scopes / side-effect setting.
-- Preserve the original question/history, authorized Catalog, and effective
-  Harness retry/replan budgets so an execution can be interpreted in context.
-- Keep the existing `TraceEvent` timeline as a lightweight control-flow view.
-- Never record HTTP headers. In particular, the Authorization header and API
-  key are not part of the Trace.
-
-The built-in adapter records transport-level data (`capture_level=transport`).
-A custom `ChatModel` that returns the existing `ModelCompletion` contract is
-captured at the phase boundary (`capture_level=phase_boundary`): the exact
-messages passed to it and the exact text it returned. A custom adapter can
-provide `ModelCallData` to expose its own native request/response envelope.
-
-## Five stage metrics
-
-`RunTrace.summary.stages` always contains these five keys:
-
-| Stage | Duration includes | Token usage |
-|---|---|---|
-| `planner` | Planner call, response parsing and contract validation | Planner LLM calls |
-| `runtime` | Initial Planner-proposal Admission plus every Runtime step execution, including steps admitted after replanning | Not applicable |
-| `evaluator` | All Evaluator rounds, including prompt construction and response parsing | All Evaluator LLM calls |
-| `replanner` | Supplemental Python Admission after an Evaluator proposal | Not applicable |
-| `answer` | Answer call and response handling | Answer LLM call |
-
-`runtime` is an aggregate across the run, not one contiguous wall-clock interval.
-The supplemental Admission time is counted under `replanner`; execution of the
-resulting steps is counted under `runtime`. The run's wall-clock duration is
-reported separately in `RunTrace.summary.duration_ms`.
-
-Each stage exposes `duration_ms`, `invocations`, `llm_calls`, and
-`token_usage`. Python-only stages have `token_usage: null`. If a Provider does
-not return usage, the numeric subtotal remains zero/partial for compatibility,
-but `reported: false` prevents it from being mistaken for a measured zero.
-
-## Accessing and exporting the trace
+Completed and budget-stopped runs include `result.metrics` at every trace level. If a model phase fails, use `PhaseExecutionError.metrics`. Run this offline example from the checkout root after installation.
 
 ```python
-result = harness.run("Analyze the request")
+from examples.basic_demo import DemoModel, find_records, read_record, total
+from tricall_harness import Agent
 
-# Structured Python object
-trace = result.execution_trace
-
-# Native JSON object, suitable for storage or analysis
-trace_dict = trace.to_dict()
-
-# Readable JSON text
-trace_json = trace.to_json(indent=2)
-
-# The full trace is also part of RunResult serialization
-result_json = result.to_json(indent=2)
+agent = Agent(model=DemoModel(), tools=[read_record], skills=[total],
+              retrievers=[find_records], trace_level="minimal")
+result = agent.run("What is the sum for the record labeled sample?")
+print(result.report())
+stats = result.metrics.to_dict()
+assert stats["total_steps"] == 3 and stats["total_replans"] == 2
+assert stats["usage_coverage"] == "unavailable"
 ```
 
-If Planner, Evaluator, or Answer fails, inspect the partial trace attached to
-`PhaseExecutionError`:
+## Reading the report
 
-```python
-try:
-    result = harness.run("Analyze the request")
-except PhaseExecutionError as exc:
-    partial_trace = exc.execution_trace
-    if partial_trace is not None:
-        print(partial_trace.to_json())
-    raise
-```
+`result.metrics` is a `TraceSummary`. Its `phases` sequence records each attempted phase, including failures. Evaluator rounds start at zero in Python and at one in the printed report. The five entries in `stages` aggregate the work across rounds.
 
-## Trace schema overview
+| Stage | What the timer covers |
+| --- | --- |
+| `planner` | Planning, including prompt preparation, model call and parsing |
+| `runtime` | Initial Python admission and all executed steps, including retries and follow-up steps |
+| `evaluator` | All evidence reviews, including repeated calls |
+| `replanner` | Python admission of follow-up proposals |
+| `answer` | Answer generation and response handling |
 
-```text
-RunTrace
-├── schema_version / run_id / status / timestamps / stop_reason
-├── original request / authorized Catalog / scopes / side-effect policy / Harness config
-├── summary
-│   ├── wall-clock duration / step count / LLM-call count
-│   ├── aggregate token usage
-│   └── planner / runtime / evaluator / replanner / answer metrics
-├── llm_calls[]
-│   ├── phase / round / call_id
-│   ├── request / response (native JSON objects)
-│   ├── request_body / response_body (serialized JSON bodies)
-│   ├── parsed_response (framework-normalized result)
-│   ├── model / HTTP status / transport options / duration / token usage
-│   └── status / error
-├── admissions[]
-├── steps[]
-│   └── scope / read_only / attempts[] (each attempt's status, output or error and duration)
-├── evaluations[]
-├── replans[]
-└── timeline[] (existing TraceEvent stream)
-```
+- `duration_ms` measures the run through completion, budget interruption or phase failure. Each stage's `duration_percent` uses that total. Other time covers work outside the stage timers. Rounding may affect sums.
+- Model time is included in phase time. `non_model_duration_ms` covers everything outside recorded calls, including application handlers. Export time is measured separately.
+- `total_steps` counts steps with outcomes. `failed_steps` counts failed executions, `total_retries` counts extra attempts, and `rejected_steps` counts proposals rejected during admission. Only accepted follow-up rounds increment `total_replans`.
+- `total_format_retries` counts correction attempts separately from handler retries. A failed JSON response and its correction have separate timing, usage and phase records, even if the run ultimately succeeds. `format_retry` marks the correction. Check `stop_reason` for [run budget stops](CONTRACTS.md#7-runtime-outcomes-retries-and-effects).
+- If the time limit expires while preparing model input, the phase is `interrupted`. Its preparation time is recorded. It contributes no model call or tokens.
+- `total_llm_calls` counts observed model calls, including scripted adapters and failed calls with call data. Custom phases without call data and model calls inside handlers are invisible to this counter. The synchronous adapter provides no time-to-first-token measurement.
+- `phase.context_warnings` lists limits reached by the built-in context builder. Look for `history_omitted`, `history_truncated`, `description_truncated`, `arguments_truncated`, `output_truncated`, `evidence_omitted`, `prompt_limited` or `evaluation_truncated`. Each flag appears once per affected phase and contains no excerpt.
+- `token_usage` contains prompt, completion and total tokens. `reported_llm_calls` counts calls with complete usage. The report shows `0` for reported zero, `?` for missing counts, `12?` for a known subtotal with incomplete coverage and `-` for inapplicable values. Check `usage_coverage` for `complete`, `partial` or `unavailable`.
+- `result.metrics.estimate_cost(input_per_million=2, output_per_million=6)` uses the host's rates in one currency per million tokens. These sample rates apply to all phases. The method returns `None` for incomplete usage and rejects negative or non-finite rates. For different phase prices, use the individual records in `metrics.phases`.
 
-The `OpenAICompatibleChatModel` reads the complete response body; it no longer
-uses a fixed 4 MB read limit. For non-UTF-8 response bodies, the trace includes
-both a replacement-decoded display string and a Base64 representation of the
-original bytes.
+## Choosing a trace level
 
-## Compatibility and scope
+Set `trace_level` on `Agent` or `TriCallHarness`. The level controls retained records and export. It does not change model inputs, execution permissions, or business results.
 
-The existing `RunResult.trace` remains the lightweight tuple of `TraceEvent`
-objects. The new full record is `RunResult.execution_trace`. `RunResult.to_dict()`
-and `RunResult.to_json()` include both. Existing phase interfaces remain
-unchanged; `PhaseResponse` and `ModelCompletion` gained optional trace metadata.
+| Level | Retained in addition to metrics |
+| --- | --- |
+| `off` | No events or structured trace. `result.trace == ()`, `result.execution_trace is None` and export is skipped. |
+| `minimal` | Run and phase outcomes, retry and failure events, timings, counts and error types. Detailed arrays are empty. |
+| `standard` | Control-flow events, model call metadata, admitted capability names, step IDs, attempts, admission decisions, evaluation flags and replan statuses. |
+| `full` (default) | Question, history, authorized catalog, scopes, budgets, messages, model data, proposals, arguments, outputs, evaluation reasons and errors. |
 
-This is in-memory capture and JSON export. Persistence, rotation, a hosted
-observability UI, and distributed trace propagation are intentionally outside
-this change. Applications choose where and how long to store the exported JSON.
+`result.trace` contains events. `result.execution_trace` holds a structured `RunTrace`. Reduced traces leave content fields blank or empty. Keep sensitive data out of registered names and error types. Use `result.metrics.to_dict()` or `result.report()` for operational logs. **All levels preserve the answer, steps and evaluations in the host result.** Treat `result.to_json()`, `result.to_dict()`, chained exceptions and example `--details` output as sensitive.
 
+Full traces snapshot mutable evidence. The built-in HTTP adapter captures native request and response bodies, parsed content and transport options without HTTP headers. Non-UTF-8 response bytes also appear as Base64. Custom models without transport data get a `phase_boundary` record of the messages sent and text returned. Custom adapters can supply `ModelCallData` and are responsible for protecting credentials.
 
-## Optional JSON file persistence
+## Export and failures
 
-The Core does **not** write files unless the host explicitly supplies an
-exporter. This keeps the Harness independent of filesystem policy:
+Pass `trace_exporter=JsonFileTraceExporter(directory="./trace_logs")` to `Agent` or `TriCallHarness`. Import the exporter from `tricall_harness`. The exporter writes a UTF-8 `run_<run_id>.json` via a temporary file, flush, fsync and atomic replacement. It checks for an existing run ID before replacement. The host chooses a private directory and manages retention and rotation.
 
-```python
-from tricall_harness import JsonFileTraceExporter, TriCallHarness
+The exported JSON matches `result.execution_trace.to_json()` with the configured indentation. The trace snapshot precedes the write, so its `summary.export_duration_ms` is always `None`. The returned metrics include the duration of the export attempt, including serialization and file I/O.
 
-harness = TriCallHarness(
-    planner=planner,
-    evaluator=evaluator,
-    answerer=answerer,
-    registry=registry,
-    trace_exporter=JsonFileTraceExporter(directory="./trace_logs"),
-)
-result = harness.run("Analyze the request")
-# A full, UTF-8 JSON trace is now in trace_logs/run_<result.run_id>.json.
-```
-
-Every normal run is saved exactly as `result.execution_trace.to_json(indent=2)`.
-A failed Planner/Evaluator/Answer phase also saves the partial failed trace
-before raising `PhaseExecutionError`. The original phase error is preserved even
-if the export fails; the secondary error is in `exc.trace_export_error`.
-
-A successful run with a persistence failure raises `TraceExportError` with
-`exc.run_result` preserving the completed outcome. Export files are written
-through an fsynced temporary file in the destination directory and `os.replace`.
-No `.tmp` files are intentionally left after failed writes. An existing same-ID
-trace is refused instead of being deliberately overwritten. One run is one file.
-
-The exported trace may contain user-provided text, tool results, and prompts.
-Only use an authorized storage directory and do not commit trace output to
-GitHub. This exporter does not implement retention or rotation.
+- A phase failure raises `PhaseExecutionError`. Use `exc.metrics.report()` for the partial report. The engine exports the partial trace when configured. An export failure is available as `exc.trace_export_error` alongside the original phase cause.
+- If execution completed and export failed, `TraceExportError.run_result` holds the completed result. Check its receipts before retrying any operation with side effects.

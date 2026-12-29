@@ -13,8 +13,9 @@ from typing import Any, Sequence
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from ..core.errors import ModelCallError
+from ..core.errors import ContractError, ModelCallError
 from ..core.models import ModelCallData, ModelCompletion, TokenUsage
+from ..core.phase_json import load_strict_json
 
 
 def _decode_body(body: bytes) -> tuple[str, str | None]:
@@ -28,9 +29,21 @@ def _decode_body(body: bytes) -> tuple[str, str | None]:
 
 def _parse_json_body(body_text: str) -> Any:
     try:
-        return json.loads(body_text)
-    except (json.JSONDecodeError, TypeError):
+        return load_strict_json(body_text)
+    except ContractError:
         return None
+
+
+def _parse_usage(raw: Any) -> TokenUsage:
+    """Keep independently reported counts. Never coerce or infer missing ones."""
+    if not isinstance(raw, dict):
+        return TokenUsage.unavailable()
+    counts = {}
+    for name in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        value = raw.get(name)
+        if type(value) is int and value >= 0:
+            counts[name] = value
+    return TokenUsage(**counts, reported=len(counts) == 3)
 
 
 class OpenAICompatibleChatModel:
@@ -61,7 +74,7 @@ class OpenAICompatibleChatModel:
         *,
         json_object: bool = False,
     ) -> ModelCompletion:
-        payload: dict[str, Any] = {"model": self.model, "messages": list(messages)}
+        payload: dict[str, Any] = {"model": self.model, "messages": [dict(m) for m in messages]}
         if self.temperature is not None:
             payload["temperature"] = self.temperature
         if json_object:
@@ -164,15 +177,7 @@ class OpenAICompatibleChatModel:
             )
             raise ModelCallError("Model endpoint returned invalid JSON", call_data)
 
-        raw_usage = response_payload.get("usage")
-        usage_available = isinstance(raw_usage, dict)
-        raw_usage = raw_usage if usage_available else {}
-        usage = TokenUsage(
-            prompt_tokens=int(raw_usage.get("prompt_tokens") or 0),
-            completion_tokens=int(raw_usage.get("completion_tokens") or 0),
-            total_tokens=int(raw_usage.get("total_tokens") or 0),
-            reported=usage_available,
-        )
+        usage = _parse_usage(response_payload.get("usage"))
 
         try:
             text = response_payload["choices"][0]["message"]["content"]

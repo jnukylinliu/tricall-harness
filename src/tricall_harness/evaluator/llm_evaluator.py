@@ -22,7 +22,7 @@ class PromptEvaluator:
         domain_prompt: str | None = None,
     ) -> None:
         self.model = model
-        self.context = context or CompactContextBuilder()
+        self.context = (context or CompactContextBuilder()).for_phase("evaluator")
         self._system_prompt = _compose_phase_prompt("evaluator", domain_prompt)
 
     def evaluate(
@@ -32,18 +32,10 @@ class PromptEvaluator:
         catalog: Sequence[CapabilitySpec],
         round_index: int,
     ) -> PhaseResponse[Evaluation]:
-        messages = [
-            {"role": "system", "content": self._system_prompt},
-            {
-                "role": "user",
-                "content": (
-                    f"ROUND: {round_index}\nQUESTION:\n{request.question}"
-                    + "\nRECENT HISTORY (JSON):\n" + self.context.history(request)
-                    + "\nAUTHORIZED CATALOG (JSON):\n" + self.context.catalog(catalog)
-                    + "\nEXECUTED EVIDENCE (JSON):\n" + self.context.evidence(outcomes)
-                ),
-            },
-        ]
+        messages = self.context.messages(
+            self._system_prompt, f"ROUND: {round_index}\nQUESTION:\n{request.question}",
+            request, catalog=catalog, outcomes=outcomes,
+        )
         reply, call_data = complete_with_trace(self.model, messages, json_object=True)
         try:
             obj = _parse_object(reply.text)
@@ -60,7 +52,7 @@ class PromptEvaluator:
                 "additional_steps": [asdict(item) for item in evaluation.additional_steps],
             }
         except Exception as exc:
-            traced_error = mark_parse_failure(call_data, exc)
+            traced_error = mark_parse_failure(call_data, exc, structured=True)
             if traced_error is exc:
                 raise
             raise traced_error from exc

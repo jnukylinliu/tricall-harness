@@ -21,7 +21,7 @@ class PromptAnswerer:
         domain_prompt: str | None = None,
     ) -> None:
         self.model = model
-        self.context = context or CompactContextBuilder()
+        self.context = (context or CompactContextBuilder()).for_phase("answer")
         self._system_prompt = _compose_phase_prompt("answer", domain_prompt)
 
     def answer(
@@ -32,18 +32,10 @@ class PromptAnswerer:
         stop_reason: str,
     ) -> PhaseResponse[str]:
         last_reason = evaluations[-1].reason if evaluations else "No evaluation"
-        messages = [
-            {"role": "system", "content": self._system_prompt},
-            {
-                "role": "user",
-                "content": (
-                    "QUESTION:\n" + request.question
-                    + "\nRECENT HISTORY (JSON):\n" + self.context.history(request)
-                    + "\nEVIDENCE (JSON):\n" + self.context.evidence(outcomes)
-                    + f"\nSTOP REASON: {stop_reason}\nLAST EVALUATION: {last_reason}"
-                ),
-            },
-        ]
+        messages = self.context.messages(
+            self._system_prompt, "QUESTION:\n" + request.question, request,
+            outcomes=outcomes, stop_reason=stop_reason, last_reason=last_reason,
+        )
         reply, call_data = complete_with_trace(self.model, messages, json_object=False)
         if not isinstance(reply.text, str):
             error = ContractError("Answer model response must be text")

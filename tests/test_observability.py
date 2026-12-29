@@ -6,7 +6,11 @@ from dataclasses import asdict
 from unittest.mock import patch
 
 from tricall_harness import (
+    Agent,
     CapabilityRegistry,
+    ChatMessage,
+    CompactContextBuilder,
+    ContextLimits,
     Evaluation,
     HarnessConfig,
     PhaseExecutionError,
@@ -66,6 +70,191 @@ class FakeHTTPResponse:
 
 
 class ObservabilityTests(unittest.TestCase):
+    def test_context_warnings_are_phase_local_and_do_not_retain_content(self):
+        def read(key):
+            """Read one record."""
+            return {"value": "PRIVATE_OUTPUT"}
+
+        model = QueueModel([
+            ModelCompletion('{"steps":[{"kind":"tool","name":"read","arguments":{"key":"A"}},'
+                            '{"kind":"tool","name":"read","arguments":{"key":"B"}}]}'),
+            ModelCompletion('{"sufficient":false,"reason":"cannot see evidence","additional_steps":[]}'),
+            ModelCompletion("Unknown"),
+            RuntimeError("PRIVATE_ERROR"),
+            ModelCompletion('{"steps":[]}'),
+            ModelCompletion('{"sufficient":true,"reason":"ok","additional_steps":[]}'),
+            ModelCompletion("Done"),
+        ])
+        limits = ContextLimits(max_history_messages=1, max_history_chars_per_message=1,
+                               max_description_chars=2, max_total_evidence_chars=1)
+        agent = Agent(model=model, tools=[read], context=CompactContextBuilder(limits),
+                      trace_level="off")
+        history = (ChatMessage("user", "PRIVATE_A"), ChatMessage("assistant", "PRIVATE_B"))
+        result = agent.run("Read", history=history)
+        planner, evaluator, answer = result.metrics.phases
+        history_codes = {"history_omitted", "history_truncated"}
+        evidence_codes = {"arguments_truncated", "output_truncated", "evidence_omitted"}
+        self.assertEqual(set(planner.context_warnings), history_codes | {"description_truncated"})
+        self.assertEqual(set(evaluator.context_warnings), set(planner.context_warnings) | evidence_codes)
+        self.assertEqual(set(answer.context_warnings), history_codes | evidence_codes)
+        self.assertIn("output_truncated", result.report())
+        self.assertNotIn("PRIVATE", result.report())
+        self.assertEqual(result.steps[-1].output["value"], "PRIVATE_OUTPUT")
+        with self.assertRaises(PhaseExecutionError) as caught:
+            agent.run("Read again", history=history)
+        self.assertEqual(caught.exception.metrics.phases[0].context_warnings, planner.context_warnings)
+        fresh = agent.run("New question")
+        self.assertEqual(fresh.metrics.phases[0].context_warnings, ("description_truncated",))
+        self.assertEqual(fresh.metrics.phases[-1].context_warnings, ())
+
+    def test_metrics_and_evidence_are_independent_of_retention(self):
+        for level in ("full", "standard", "minimal", "off"):
+            with self.subTest(level=level):
+                attempts = []
+
+                def read(key):
+                    attempts.append(key)
+                    if len(attempts) == 1:
+                        raise TimeoutError("PRIVATE_TIMEOUT")
+                    return {"value": "PRIVATE_OUTPUT"}
+
+                registry = CapabilityRegistry()
+                registry.register_tool("read_item", read, description="PRIVATE_DESCRIPTION",
+                                       scope="PRIVATE_SCOPE")
+                model = QueueModel([
+                    ModelCompletion('{"steps":[{"kind":"tool","name":"PRIVATE_UNKNOWN","arguments":{}}]}',
+                                    TokenUsage(10, 1, 11)),
+                    ModelCompletion('{"sufficient":false,"reason":"PRIVATE_REASON","additional_steps":'
+                                    '[{"kind":"tool","name":"read_item","arguments":{"key":"PRIVATE_KEY"}}]}',
+                                    TokenUsage(20, 2, 22)),
+                    ModelCompletion('{"sufficient":true,"reason":"PRIVATE_OK","additional_steps":[]}',
+                                    TokenUsage(30, 3, 33)),
+                    ModelCompletion("PRIVATE_ANSWER", TokenUsage(40, 4, 44)),
+                ])
+                agent = Agent(model=model, domain_prompt="PRIVATE_RULE", registry=registry,
+                              trace_level=level)
+                result = agent.run("PRIVATE_QUESTION", allowed_scopes=["PRIVATE_SCOPE"],
+                                   history=[ChatMessage("user", "PRIVATE_HISTORY")])
+                self.assertEqual(result.answer, "PRIVATE_ANSWER")
+                self.assertEqual(result.steps[0].output, {"value": "PRIVATE_OUTPUT"})
+                self.assertIn("PRIVATE_OUTPUT", model.calls[-1]["messages"][1]["content"])
+                self.assertEqual(attempts, ["PRIVATE_KEY", "PRIVATE_KEY"])
+                m = result.metrics
+                self.assertEqual(m.trace_level, level)
+                self.assertEqual(m.total_llm_calls, 4)
+                self.assertEqual(m.reported_llm_calls, 4)
+                self.assertEqual(m.token_usage, TokenUsage(100, 10, 110))
+                self.assertEqual(m.stages["evaluator"].token_usage, TokenUsage(50, 5, 55))
+                self.assertEqual((m.total_steps, m.failed_steps, m.total_retries), (1, 0, 1))
+                self.assertEqual((m.total_replans, m.rejected_steps), (1, 1))
+                self.assertEqual([p.round_index for p in m.phases], [None, 0, 1, None])
+                self.assertEqual([p.token_usage.total_tokens for p in m.phases], [11, 22, 33, 44])
+                self.assertAlmostEqual(m.duration_ms, result.duration_ms, places=2)
+                self.assertAlmostEqual(sum(s.duration_ms for s in m.stages.values())
+                                       + m.other_duration_ms, m.duration_ms, delta=0.01)
+                self.assertGreaterEqual(m.model_duration_ms, 0)
+                self.assertLessEqual(m.model_duration_ms, m.duration_ms + 0.001)
+                self.assertAlmostEqual(m.non_model_duration_ms + m.model_duration_ms, m.duration_ms,
+                                       delta=0.001)
+                self.assertEqual(result.to_dict()["metrics"], m.to_dict())
+                self.assertAlmostEqual(m.estimate_cost(input_per_million=2, output_per_million=6),
+                                       0.00026)
+                self.assertNotIn("PRIVATE", json.dumps(m.to_dict()))
+                report = result.report()
+                self.assertIn("110", report)
+                self.assertIn("Evaluator #2", report)
+                self.assertNotIn("PRIVATE", report)
+                trace = result.execution_trace
+                if level == "off":
+                    self.assertIsNone(trace)
+                    self.assertEqual(result.trace, ())
+                    continue
+                self.assertEqual(trace.summary, m)
+                self.assertIsNot(trace.summary.stages, m.stages)
+                self.assertEqual(trace.timeline, result.trace)
+                if level == "full":
+                    self.assertIn("PRIVATE_TIMEOUT", trace.to_json())
+                    self.assertIn("PRIVATE_KEY", trace.to_json())
+                else:
+                    self.assertNotIn("PRIVATE", trace.to_json())
+                    self.assertNotIn("PRIVATE", repr(result.trace))
+                    if level == "standard":
+                        self.assertEqual(trace.steps[0].name, "read_item")
+                        self.assertEqual(trace.steps[0].attempts[0].error_type, "TimeoutError")
+                        self.assertEqual(trace.replans[0].status, "accepted")
+                        self.assertEqual(trace.admissions[0].rejected[0].reason, "not_in_allowed_catalog")
+                        self.assertTrue(trace.evaluations[-1].sufficient)
+                    else:
+                        self.assertNotIn("read_item", trace.to_json())
+                        self.assertFalse(trace.steps or trace.admissions or trace.llm_calls)
+
+    def test_metrics_distinguish_missing_partial_and_reported_zero(self):
+        for usage, label in ((TokenUsage(), "complete"), (TokenUsage.unavailable(), "partial")):
+            model = QueueModel([
+                ModelCompletion('{"steps":[]}', TokenUsage(5, 2, 7)),
+                ModelCompletion('{"sufficient":true,"reason":"ok","additional_steps":[]}', usage),
+                ModelCompletion("OK", TokenUsage()),
+            ])
+            result = Agent(model=model, trace_level="off").run("question")
+            self.assertEqual(result.metrics.token_usage.total_tokens, 7)
+            self.assertEqual(result.metrics.reported_llm_calls, 3 if usage.reported else 2)
+            self.assertIn(label, result.report())
+            self.assertEqual(result.metrics.usage_coverage, label)
+            cost = result.metrics.estimate_cost(input_per_million=1, output_per_million=1)
+            if usage.reported:
+                self.assertAlmostEqual(cost, 0.000007)
+            else:
+                self.assertIsNone(cost)
+
+    def test_invalid_trace_level_rejected_at_construction(self):
+        for invalid in ("verbose", "", None, True, []):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                Agent(model=QueueModel([]), trace_level=invalid)
+
+    def test_failed_step_and_blocked_followup_are_not_counted_as_a_replan(self):
+        def read():
+            """Read the item."""
+            raise TimeoutError("PRIVATE_FAILURE")
+
+        model = QueueModel([
+            ModelCompletion('{"steps":[{"kind":"tool","name":"read","arguments":{}}]}'),
+            ModelCompletion('{"sufficient":false,"reason":"PRIVATE_REASON","additional_steps":'
+                            '[{"kind":"tool","name":"PRIVATE_NAME","arguments":{}}]}'),
+            ModelCompletion("Unable to read."),
+        ])
+        result = Agent(model=model, tools=[read], config=HarnessConfig(max_replans=0),
+                       trace_level="standard").run("Read")
+        metrics = result.metrics
+        self.assertEqual(metrics.stop_reason, "max_replans")
+        self.assertEqual((metrics.total_steps, metrics.failed_steps, metrics.total_retries), (1, 1, 1))
+        self.assertEqual((metrics.total_replans, metrics.rejected_steps), (0, 0))
+        self.assertEqual(result.execution_trace.replans[0].status, "blocked_max_replans")
+        self.assertNotIn("PRIVATE", result.execution_trace.to_json())
+        for invalid in (-1, True, "1", float("nan"), float("inf")):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                metrics.estimate_cost(input_per_million=invalid, output_per_million=2)
+
+    def test_standard_trace_excludes_raw_transport_data_on_parse_failure(self):
+        body = json.dumps({
+            "choices": [{"message": {"content": "PRIVATE_BAD_JSON"}}],
+            "usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10},
+        }).encode()
+        model = OpenAICompatibleChatModel(
+            base_url="https://provider.example", model="PRIVATE_MODEL", api_key="PRIVATE_KEY"
+        )
+        with patch("tricall_harness.adapters.openai_compatible.urlopen",
+                   return_value=FakeHTTPResponse(body)), self.assertRaises(PhaseExecutionError) as caught:
+            Agent(model=model, trace_level="standard").run("PRIVATE_INPUT")
+        exc = caught.exception
+        self.assertEqual(exc.metrics.token_usage, TokenUsage(7, 3, 10))
+        self.assertIn("Planner failed", exc.metrics.report())
+        self.assertNotIn("PRIVATE", exc.execution_trace.to_json())
+        call = exc.execution_trace.llm_calls[0]
+        self.assertEqual((call.http_status, call.status, call.capture_level), (200, "failed", "transport"))
+        self.assertIsNone(call.response_body)
+        self.assertIsNone(call.request)
+        self.assertIsNone(call.error_message)
+
     def test_full_model_messages_raw_response_and_stage_aggregation(self):
         registry = CapabilityRegistry()
         registry.register_tool(
@@ -148,6 +337,10 @@ class ObservabilityTests(unittest.TestCase):
         exported = json.loads(run_trace.to_json())
         self.assertEqual(exported["llm_calls"][0]["request"]["messages"][0]["role"], "system")
         self.assertEqual(json.loads(result.to_json())["execution_trace"]["schema_version"], "1.0")
+        for record in (result, run_trace):
+            for indent in (0, 2):
+                expected = json.dumps(record.to_dict(), ensure_ascii=False, indent=indent)
+                self.assertEqual(record.to_json(indent=indent), expected)
 
     def test_openai_compatible_adapter_captures_native_http_payloads_without_headers(self):
         response_payload = {
@@ -212,6 +405,74 @@ class ObservabilityTests(unittest.TestCase):
             completion = model.complete([{"role": "user", "content": "large"}])
         self.assertEqual(len(completion.text), 4_100_000)
         self.assertEqual(len(completion.call_data.response_body), len(body.decode("utf-8")))
+
+    def test_partial_or_malformed_provider_usage_preserves_reply_and_valid_counts(self):
+        model = OpenAICompatibleChatModel(
+            base_url="https://provider.example", model="offline", api_key="dummy"
+        )
+        cases = [
+            ({}, TokenUsage.unavailable()),
+            ({"prompt_tokens": 4}, TokenUsage(4, 0, 0, reported=False)),
+            ({"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}, TokenUsage()),
+        ]
+        for bad in (True, -1, 7.5, "7", "bad", None):
+            raw = {"prompt_tokens": 4, "completion_tokens": 3, "total_tokens": bad}
+            cases.append((raw, TokenUsage(4, 3, 0, reported=False)))
+        for raw, expected in cases:
+            body = json.dumps({"choices": [{"message": {"content": "ok"}}], "usage": raw})
+            with self.subTest(raw=raw), patch(
+                "tricall_harness.adapters.openai_compatible.urlopen",
+                return_value=FakeHTTPResponse(body.encode()),
+            ):
+                reply = model.complete([])
+                self.assertEqual(reply.text, "ok")
+                self.assertEqual(reply.usage, expected)
+                self.assertEqual(reply.call_data.usage, expected)
+                self.assertEqual(reply.call_data.response_body, body)
+
+    def test_invalid_provider_json_preserves_raw_transport_error(self):
+        model = OpenAICompatibleChatModel(
+            base_url="https://provider.example", model="offline", api_key="dummy"
+        )
+        harness = TriCallHarness(planner=PromptPlanner(model), evaluator=FixedEvaluator([]),
+                                 answerer=FixedAnswerer(), registry=CapabilityRegistry())
+        for invalid in ('"extra":1,"extra":2', '"extra":NaN', '"extra":1e999'):
+            body = '{"choices":[{"message":{"content":"{}"}}],' + invalid + '}'
+            with self.subTest(invalid=invalid), patch(
+                "tricall_harness.adapters.openai_compatible.urlopen",
+                return_value=FakeHTTPResponse(body.encode()),
+            ), self.assertRaises(PhaseExecutionError) as caught:
+                harness.run("Test")
+            call = caught.exception.execution_trace.llm_calls[0]
+            self.assertEqual(call.error_type, "InvalidJSONResponse")
+            self.assertEqual(call.response_body, body)
+            self.assertIsNone(call.response)
+            self.assertEqual(call.http_status, 200)
+
+    def test_custom_model_cannot_change_recorded_phase_messages(self):
+        class EditingModel:
+            def complete(self, messages, *, json_object=False):
+                messages[0]["content"] = "overwritten"
+                return ModelCompletion('{"steps":[]}')
+
+        result = TriCallHarness(
+            planner=PromptPlanner(EditingModel()), evaluator=FixedEvaluator([Evaluation(True, "ok")]),
+            answerer=FixedAnswerer(), registry=CapabilityRegistry(),
+        ).run("Read")
+        messages = result.execution_trace.llm_calls[0].request["messages"]
+        self.assertIn("Planner phase", messages[0]["content"])
+
+    def test_invalid_custom_model_usage_keeps_raw_reply_in_failed_trace(self):
+        model = QueueModel([ModelCompletion('{"steps":[]}', usage="bad")])
+        harness = TriCallHarness(planner=PromptPlanner(model), evaluator=FixedEvaluator([]),
+                                 answerer=FixedAnswerer(), registry=CapabilityRegistry())
+        with self.assertRaises(PhaseExecutionError) as caught:
+            harness.run("Read")
+        trace = caught.exception.execution_trace
+        self.assertEqual(trace.summary.total_llm_calls, 1)
+        self.assertEqual(trace.llm_calls[0].response["content"], '{"steps":[]}')
+        self.assertEqual(trace.llm_calls[0].status, "failed")
+        self.assertEqual(trace.llm_calls[0].usage, TokenUsage.unavailable())
 
     def test_failed_model_phase_exposes_partial_lossless_trace(self):
         registry = CapabilityRegistry()

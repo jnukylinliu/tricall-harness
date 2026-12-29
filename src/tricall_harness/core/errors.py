@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from .models import ModelCallData, RunResult, RunTrace, TraceEvent
+    from .models import ModelCallData, RunResult, RunTrace, TraceEvent, TraceSummary
 
 
 class TriCallError(Exception):
@@ -13,6 +13,8 @@ class TriCallError(Exception):
 
 class ContractError(TriCallError, ValueError):
     """A component returned an invalid value for its declared contract."""
+
+    format_error = False
 
 
 class ModelCallError(TriCallError):
@@ -35,8 +37,8 @@ class TraceExportError(TriCallError):
 class PhaseExecutionError(TriCallError):
     """A Planner, Evaluator or Answer component failed.
 
-    The legacy event timeline remains available as ``trace``. The richer,
-    partially completed execution record is available as ``execution_trace``.
+    Engine failures carry partial metrics. The configured trace level controls
+    what is retained in ``trace`` and ``execution_trace``.
     """
 
     def __init__(
@@ -46,11 +48,13 @@ class PhaseExecutionError(TriCallError):
         trace: tuple[TraceEvent, ...],
         execution_trace: RunTrace | None = None,
         trace_export_error: Exception | None = None,
+        metrics: TraceSummary | None = None,
     ):
         self.phase = phase
         self.run_id = run_id
         self.trace = trace
         self.execution_trace = execution_trace
         self.trace_export_error = trace_export_error
+        self.metrics = metrics
         suffix = "; trace export also failed" if trace_export_error is not None else ""
         super().__init__(f"{phase} failed (run_id={run_id}){suffix}; see chained exception")

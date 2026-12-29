@@ -1,9 +1,8 @@
 """LLM-first semantic capability planning, constrained by authorized catalog."""
 from __future__ import annotations
 
-from dataclasses import asdict
 from collections.abc import Sequence
-from dataclasses import replace
+from dataclasses import asdict, replace
 
 from ..core.context import CompactContextBuilder
 from ..core.model_call import complete_with_trace, mark_parse_failure
@@ -23,7 +22,7 @@ class PromptPlanner:
     ) -> None:
         from ..prompts import _compose_phase_prompt
         self.model = model
-        self.context = context or CompactContextBuilder()
+        self.context = (context or CompactContextBuilder()).for_phase("planner")
         self._system_prompt = _compose_phase_prompt("planner", domain_prompt)
 
     def plan(
@@ -31,17 +30,9 @@ class PromptPlanner:
         request: AgentRequest,
         catalog: Sequence[CapabilitySpec],
     ) -> PhaseResponse[tuple[StepProposal, ...]]:
-        messages = [
-            {"role": "system", "content": self._system_prompt},
-            {
-                "role": "user",
-                "content": (
-                    "CURRENT QUESTION:\n" + request.question
-                    + "\nRECENT HISTORY (JSON):\n" + self.context.history(request)
-                    + "\nAUTHORIZED CAPABILITY CATALOG (JSON):\n" + self.context.catalog(catalog)
-                ),
-            },
-        ]
+        messages = self.context.messages(
+            self._system_prompt, "CURRENT QUESTION:\n" + request.question, request, catalog=catalog,
+        )
         reply, call_data = complete_with_trace(self.model, messages, json_object=True)
         try:
             obj = _parse_object(reply.text)
@@ -50,7 +41,7 @@ class PromptPlanner:
             proposals = _steps(obj["steps"])
             parsed = {"steps": [asdict(item) for item in proposals]}
         except Exception as exc:
-            traced_error = mark_parse_failure(call_data, exc)
+            traced_error = mark_parse_failure(call_data, exc, structured=True)
             if traced_error is exc:
                 raise
             raise traced_error from exc

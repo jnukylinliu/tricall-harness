@@ -69,3 +69,22 @@ FICTIONAL RETAIL INVENTORY DOMAIN — grounded communication.
 - If the question is out-of-scope or ambiguous, say what this Domain supports,
   without assuming access to unregistered capabilities.
 """.strip()
+
+
+# Experimental prompt variant for the same frozen retail tasks. No case labels or answers.
+COMPACT_PROMPTS = {
+    "planner_prompt": """只选回答当前问题必需的工具。每个步骤的 arguments 必须填写 sku。
+帆布袋=canvas_bag，陶瓷杯=ceramic_mug，台灯=desk_lamp，纸质笔记本=paper_notebook。
+查库存选 tool get_stock_snapshot，逐日销量选 tool get_sales_history，到货时间选 tool get_inbound_plan。
+判断能否撑到补货、够不够卖或缺货风险只选 skill assess_stockout_risk。多项需求分别满足，不要重复。
+不支持或商品不明时输出 {"steps":[]}。只输出一行 JSON。示例（询问陶瓷杯到货时间）
+{"steps":[{"kind":"tool","name":"get_inbound_plan","arguments":{"sku":"ceramic_mug"}}]}""",
+    "evaluator_prompt": """检查 results 是否包含正确商品、所需字段和可用数据。每次只输出一个 JSON 对象，必须含 sufficient 布尔值。
+逐日明细需要 get_sales_history，补货前缺货风险需要 assess_stockout_risk，原始库存用 get_stock_snapshot。
+缺证据时只补充所缺的授权步骤，arguments 必须有 sku，不重复相同步骤。
+数据过期、缺失、quality.usable=false 或超出范围时输出 {"sufficient":false,"reason":"缺少可用证据","additional_steps":[]}。
+证据齐全时输出 {"sufficient":true,"reason":"证据齐全","additional_steps":[]}。""",
+    "answer_prompt": """用中文简洁回答，注明模拟数据和时间 2026-11-03 10:00 +08:00。
+只引用已执行的结果。逐日问题列出每天销量。仅查原始数据时不分析。
+缺货风险只采用有效 Skill 的 risk_code，不自行预测。缺证据时说明原因和限制。""",
+}

@@ -2,11 +2,38 @@
 from __future__ import annotations
 
 import time
-from dataclasses import replace
-from typing import Any, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
+from typing import Any, Callable, Iterator, Sequence
 
 from .errors import ContractError, ModelCallError
 from .models import ModelCallData, ModelCompletion, TokenUsage
+
+
+@dataclass(frozen=True)
+class ModelAttempt:
+    """Execution settings scoped to one phase attempt, including nested runs."""
+
+    check_budget: Callable[[], None] | None = None
+    allow_json_wrappers: bool = False
+    correction: str = ""
+
+
+_attempt: ContextVar[ModelAttempt] = ContextVar("tricall_model_attempt", default=ModelAttempt())
+
+
+@contextmanager
+def model_attempt(settings: ModelAttempt) -> Iterator[None]:
+    token = _attempt.set(settings)
+    try:
+        yield
+    finally:
+        _attempt.reset(token)
+
+
+def current_attempt() -> ModelAttempt:
+    return _attempt.get()
 
 
 def complete_with_trace(
@@ -22,7 +49,10 @@ def complete_with_trace(
     ``complete`` and the exact text returned by it. The capture level makes this
     distinction explicit rather than fabricating an HTTP envelope.
     """
-    phase_request = {"messages": list(messages), "json_object": json_object}
+    phase_request = {"messages": [dict(message) for message in messages], "json_object": json_object}
+    check = current_attempt().check_budget
+    if check is not None:
+        check()
     started = time.perf_counter()
     try:
         reply = model.complete(messages, json_object=json_object)
@@ -67,10 +97,13 @@ def complete_with_trace(
             capture_level="phase_boundary",
             usage=reply.usage,
         )
+    if not isinstance(reply.usage, TokenUsage):
+        error = ContractError("ModelCompletion.usage must be TokenUsage")
+        raise mark_parse_failure(replace(call_data, usage=TokenUsage.unavailable()), error)
     return reply, call_data
 
 
-def mark_parse_failure(call_data: ModelCallData, exc: Exception) -> Exception:
+def mark_parse_failure(call_data: ModelCallData, exc: Exception, *, structured: bool = False) -> ContractError:
     """Attach the raw model call to a parse error without changing its type."""
     failed = replace(
         call_data,
@@ -79,6 +112,7 @@ def mark_parse_failure(call_data: ModelCallData, exc: Exception) -> Exception:
         error_message=str(exc),
     )
     if isinstance(exc, ContractError):
+        exc.format_error = structured
         setattr(exc, "model_call_data", failed)
         return exc
     wrapped = ContractError(str(exc))

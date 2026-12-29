@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import os
 
-from tricall_harness import (
-    CapabilityRegistry, PromptAnswerer, PromptEvaluator, PromptPlanner,
-    TriCallHarness,
-)
+from tricall_harness import Agent
 from tricall_harness.adapters import OpenAICompatibleChatModel
+
+
+def get_demo_inventory(product: str) -> dict:
+    """Return the simulated inventory count for a product."""
+    return {"product": product, "stock": 12, "unit": "pcs"}
 
 
 def main() -> None:
@@ -27,19 +29,15 @@ def main() -> None:
     model = OpenAICompatibleChatModel(
         base_url=base_url, model=model_id, api_key=key, timeout_seconds=45,
     )
-    registry = CapabilityRegistry()
-    registry.register_tool(
-        "get_demo_inventory", lambda product: {"product": product, "stock": 12, "unit": "pcs"},
-        description="Return simulated inventory count for a product. Args: product (string).",
+    agent = Agent(
+        model=model,
+        domain_prompt="Use the simulated data and label it as simulated.",
+        tools=[get_demo_inventory],
+        trace_level="minimal",
     )
-    harness = TriCallHarness(
-        planner=PromptPlanner(model), evaluator=PromptEvaluator(model),
-        answerer=PromptAnswerer(model), registry=registry,
-    )
-    result = harness.run("How many demo keyboards are in stock?", allowed_scopes=())
+    result = agent.run("How many demo keyboards are in stock?")
     print(result.answer)
-    print("Stop reason:", result.stop_reason)
-    print("Model tokens reported:", result.usage.total_tokens)
+    print(result.report())
     print("Note: inventory data is simulated, not real.")
 
 

@@ -1,165 +1,86 @@
-# TriCall Harness — Developer Preview / External Adoption Test
+# Test TriCall in a separate application
 
-**Reference source:** [`jnukylinliu/tricall-harness`](https://github.com/jnukylinliu/tricall-harness) at commit **`d9a1651`** (2026-11-04).  
-**Python package metadata:** `tricall-harness==0.1.0a1` (not yet published on PyPI).  
-**Status:** early developer preview, not a production-readiness or model-accuracy certification.
+[简体中文](EXTERNAL_TESTING.zh-CN.md) · [Installation](INSTALLATION.md) · [Public API](CONTRACTS.md)
 
-## 1. What this test is meant to establish
+Use a local wheel to check installation, then build a small read-only application with your own rules. Record each result separately. The earlier preview used commit `d9a1651`. Use a wheel built from the checkout under review to test the current `Agent` API.
 
-Please test three claims separately:
+## 1. Install the package and run the offline demo
 
-1. **Installability:** a fresh Python environment can install the library directly from GitHub and import the packaged prompts.
-2. **Core / Domain separation:** you can build a small new Domain in a separate project using the *public* TriCall API, without copying or modifying `src/tricall_harness/`.
-3. **Evidence-based behavior:** when a real LLM is configured, Planner selects only registered capabilities, Evaluator reviews executed outputs, and Answer acknowledges unsupported or insufficient evidence.
+Use Python 3.10+. [Build a wheel](INSTALLATION.md#3-build-the-distribution) first. Record the revision and any local changes. The package version alone cannot identify the tested source. If you also want to check the Retail fixture, run `python -m examples.retail_inventory.run --mode scripted --case replan --details` in the installed development checkout. Expect two steps and two Evaluator decisions.
 
-The official scripted Example checks deterministic integration only; it does **not** measure an LLM's semantic accuracy. A successful installation by itself is not a completed external adoption test.
-
-## 2. Prerequisites
-
-- Python **3.10+**, `pip`, and **Git** installed; network access to GitHub (and to your chosen provider only for live-model tests).
-- Use an empty test directory and **synthetic/non-sensitive data**. No production API keys, client spreadsheets, or secrets in issue reports.
-- Windows PowerShell commands below do **not** require activating a virtual environment. Linux/macOS alternatives are also included.
-
-## 3. Test A — install from GitHub in a fresh environment
+Start at the repository root. Both command sets create a temporary application folder, install the wheel into a new virtual environment and leave you in that folder. The copied demo uses only the installed package and the standard library.
 
 ### Windows PowerShell
 
-Run these commands in a new PowerShell window:
-
 ```powershell
-$preview = Join-Path $env:USERPROFILE 'tricall-preview-test'
-New-Item -ItemType Directory -Path $preview -Force | Out-Null
-Set-Location $preview
-python --version
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install "git+https://github.com/jnukylinliu/tricall-harness.git@d9a1651"
-.\.venv\Scripts\python.exe -c "import sys, tricall_harness; from importlib.metadata import version; from tricall_harness.prompts import load_prompt; print(sys.version); print(tricall_harness.__file__); print(version('tricall-harness')); print({p: bool(load_prompt(p)) for p in ('planner','evaluator','answer')})"
+$app = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
+New-Item -ItemType Directory -Path $app | Out-Null
+Copy-Item -LiteralPath examples/basic_demo.py -Destination $app
+python -m venv "$app/.venv"
+& "$app/.venv/Scripts/python.exe" -m pip install --no-index --no-deps ./dist/tricall_harness-0.1.0a1-py3-none-any.whl
+Set-Location -LiteralPath $app
+.\.venv\Scripts\python.exe -I -c "import tricall_harness as t; from tricall_harness.prompts import load_prompt; print(t.__file__); assert all(load_prompt(p) for p in ('planner','evaluator','answer'))"
+.\.venv\Scripts\python.exe -I basic_demo.py
 ```
-
-**Expected:** version `0.1.0a1`; the module path is inside this `.venv`'s `site-packages`; all three prompt checks are `True`. Installing from a Git URL fetches and builds the package; the wheel does not need to be downloaded separately. This is a normal installation, **not** `pip install -e .`.
 
 ### Linux / macOS
 
-In a fresh directory:
-
 ```bash
-python3 -m venv .venv
-./.venv/bin/python -m pip install "git+https://github.com/jnukylinliu/tricall-harness.git@d9a1651"
-./.venv/bin/python -c "import tricall_harness; from tricall_harness.prompts import load_prompt; print(tricall_harness.__file__); print({p: bool(load_prompt(p)) for p in ('planner','evaluator','answer')})"
+app="$(mktemp -d)"
+cp examples/basic_demo.py "$app/"
+python3 -m venv "$app/.venv"
+"$app/.venv/bin/python" -m pip install --no-index --no-deps ./dist/tricall_harness-0.1.0a1-py3-none-any.whl
+cd "$app"
+./.venv/bin/python -I -c "import tricall_harness as t; from tricall_harness.prompts import load_prompt; print(t.__file__); assert all(load_prompt(p) for p in ('planner','evaluator','answer'))"
+./.venv/bin/python -I basic_demo.py
 ```
 
-Do not add a checkout's `src` directory to `PYTHONPATH` or copy Core into the test folder.
+Check that the import path is under the new environment's `site-packages`, all prompts load and the demo prints `Record A totals 5.` The `-I` flag isolates these checks from user packages and `PYTHONPATH`. The five scripted replies verify the execution path without assessing a model.
 
-## 4. Test B — run the published offline reference (optional but recommended)
+## 2. Try a different task
 
-**This step verifies the reference Example, not your independently written Domain.** Continue in the Windows directory from Test A:
+In a new file in the application folder, implement a read-only Tool and a deterministic Skill. For example, read a synthetic device report and classify it only when its timestamp is recent enough. Define the freshness rule in your application. Give each function a docstring describing its inputs and outputs.
 
-```powershell
-git clone https://github.com/jnukylinliu/tricall-harness.git reference
-git -C reference checkout d9a1651
-Set-Location reference
-..\.venv\Scripts\python.exe -m examples.retail_inventory.run --mode scripted --case replan --details
-```
-
-Checking out a specific commit causes a *detached HEAD* in the disposable `reference` folder; that is expected. The scripted reference should report `stop_reason=sufficient`, two executed steps (`get_stock_snapshot`, `assess_stockout_risk`) and two Evaluator decisions (first insufficient, then sufficient). It uses **synthetic frozen data** and scripted model replies, not a live model.
-
-On Linux/macOS, run the same clone/checkout commands, then `../.venv/bin/python -m examples.retail_inventory.run --mode scripted --case replan --details` from `reference`.
-
-**Important:** `pip install git+...` installs the Core library; it does not place the repository's `examples/` scripts into your application directory. The separate checkout above exists only to test the published Example.
-
-## 5. Test C — build your *own* small Domain (main objective)
-
-Create a **new application folder outside the repository checkout** (for example, `<preview-root>/my_domain_agent/`). Choose a scenario that is not a copy of Retail or Excel, such as synthetic equipment health, customer support ticket priority, or log-incident classification.
-
-Minimum independent deliverable:
-
-- Implement **one read-only Tool** that returns structured synthetic facts and **one Skill** that performs deterministic, domain-defined analysis; register them through `CapabilityRegistry`.
-- Document at least one **data-quality / sufficiency rule**, including what should happen when a required field is missing or unusable.
-- Supply separate **Planner**, **Evaluator**, and **Answer** `domain_prompt=` texts. The framework prompts and execution contracts remain inside TriCall.
-- Assemble `TriCallHarness` from the public API. Do **not** import `examples.*`, copy `src/tricall_harness/`, modify `engine.py`, or patch the framework to make the test pass.
-- Keep the first Domain **read-only**: leave `allow_side_effects=False` and use synthetic data. Write permissions are outside this preview's minimum scope.
-
-The current public-API shape is:
+This factory takes your model and both functions. Adapt the prompts to your task.
 
 ```python
-from tricall_harness import (
-    CapabilityRegistry, PromptPlanner, PromptEvaluator,
-    PromptAnswerer, TriCallHarness,
-)
+from tricall_harness import Agent
 
-registry = CapabilityRegistry()
-registry.register_tool(
-    "your_read_tool", your_read_tool, description="State arguments and returned facts."
-)
-registry.register_skill(
-    "your_analysis_skill", your_analysis_skill,
-    description="State arguments, calculation, and quality fields."
-)
-
-harness = TriCallHarness(
-    planner=PromptPlanner(model, domain_prompt=planner_prompt),
-    evaluator=PromptEvaluator(model, domain_prompt=evaluator_prompt),
-    answerer=PromptAnswerer(model, domain_prompt=answer_prompt),
-    registry=registry,
-)
-result = harness.run("Your synthetic-domain question")
-print(result.answer)
-print(result.sufficient, result.stop_reason)
-print([(step.name, step.status) for step in result.steps])
-print([(item.sufficient, item.reason) for item in result.evaluations])
+def build_agent(model, read_tool, analyze_skill):
+    return Agent(
+        model=model,
+        tools=[read_tool],
+        skills=[analyze_skill],
+        domain_prompt="Use the supplied records only.",
+        planner_prompt="Start with the record requested by the user.",
+        evaluator_prompt="Require a matching record and a usable analysis result.",
+        answer_prompt="Give the record ID and result, or explain the missing evidence.",
+        trace_level="minimal",
+    )
 ```
 
-Replace the placeholders with your own functions, prompts, and a `ChatModel` implementation. This sketch is **not executable as-is**. For provider setup, see the [README](../README.md) and the existing [Retail integration](../examples/retail_inventory/run.py). The optional HTTPS Chat Completions adapter is `tricall_harness.adapters.OpenAICompatibleChatModel`. The host supplies provider configuration; do not commit credentials.
+Call `agent = build_agent(model, read_tool, analyze_skill)` with your implementations, then `result = agent.run(question)`. Keep the application independent of `examples.*` and the source tree. The [model interface](CONTRACTS.md#2-phase-ports-prompts-and-model-adapter) works with local or hosted adapters. Use synthetic records. Hosted inference can send evidence to a provider and incur charges.
 
-### Suggested live-model questions
-
-With a compatible provider configured, run at least these **four categories**, adapting the wording to your Domain:
-
-| Category | What to inspect (not a predetermined expected model response) |
+| Try | Check |
 | --- | --- |
-| Direct supported request | Correct handler and evidence; no invented facts |
-| Implicit or multi-part request | Appropriate composition of registered capabilities; all requested parts addressed |
-| Missing, stale, or inconsistent evidence | Domain quality signals preserved; Evaluator identifies the gap; Answer does not claim unsupported certainty |
-| Out-of-scope request | No unregistered handler invoked; unsupported capability/facts not invented |
+| A direct lookup | Did the executed arguments match the requested ID? |
+| A question requiring a second step | Did the follow-up use the first result? Did the answer cover every part? |
+| Missing or stale data | Did the model explain the gap without making an unsupported claim? |
+| An unsupported request | Did the agent stay within its capabilities and acknowledge the limit? |
 
-Record the actual steps, Evaluator decision(s), `stop_reason`, and the answer. A scripted-model run cannot substitute for this live-model assessment. If you have no model provider, mark **Test C live-model portion: not run**, and report installation and interface friction separately.
+For each question, compare `result.steps`, `result.evaluations`, `result.stop_reason` and `result.answer`. Use `result.report()` for latency and token coverage. If no real model was available, mark those checks as skipped.
 
-## 6. Acceptance and observations
+## 3. Report findings
 
-| Area | Pass criterion |
-| --- | --- |
-| Installation | GitHub-pinned package imports from venv `site-packages`, three framework prompts load |
-| Reference integration | Optional scripted Retail case follows its published fixture |
-| Independent integration | A new Domain runs via public API from outside this repository, without changing or copying Core |
-| Correct boundaries | Unknown/unregistered capabilities are not executed; Domain computes its own professional values |
-| Semantic quality | **Observation only**: report successes and failures per live-model question; do not turn a handful of examples into an accuracy percentage |
-
-Report any friction even if you eventually found a workaround. Distinguish a **Core/API problem**, **documentation problem**, **Domain business-rule problem**, and **model/provider behavior**.
-
-## 7. Report findings
-
-Open a GitHub issue: <https://github.com/jnukylinliu/tricall-harness/issues/new>.
-
-Copy this template into the issue body:
+Share a [sanitized issue](https://github.com/jnukylinliu/tricall-harness/issues/new) for ordinary bugs or confusing documentation. Follow [Security](../SECURITY.md) for sensitive concerns.
 
 ```text
-Title: [Developer Preview] <short description>
-OS / Python version:
-TriCall source ref: d9a1651
-Installation: pass / fail; exact command and error if failed
-Test B scripted Retail: pass / fail / not run
-Test C independent Domain: pass / fail / not run
-Used only public API? yes / no (describe any workaround)
-LLM provider/model (if used; NEVER API key):
-Test question category + expected Domain behavior:
-Observed steps and Evaluator result:
-Observed answer and stop_reason:
-Reproduction steps / sanitized traceback:
-What was unclear or required reading Core internals?:
+Operating system, Python, source revision and local changes
+Install command, import path and demo result
+Independent application and expected behavior
+Model and configuration, or skipped
+Observed calls, evaluation decisions, stop reason and answer
+Minimal reproduction and any unclear instructions
 ```
 
-Use only synthetic data. Do not post API keys, private business data, unredacted `RunResult.to_dict()` outputs, or full confidential prompts. **No requirement to publish the test Domain source**; a minimal sanitized reproduction is sufficient.
-
-## 8. Maintainer interpretation
-
-A passing preview establishes a practical installation and integration path, **not** production robustness or universal superiority of the architecture. Findings should first be classified and reproduced; improve Domain prompts/business rules in the Domain, and change Core only for a demonstrated general contract, API, admission, or execution issue. There is no need to release on PyPI for this test.
+Remove credentials, private prompts, customer data and raw traces. A minimal example with synthetic data is enough. A small test can expose a concrete failure without establishing an accuracy rate.

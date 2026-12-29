@@ -31,7 +31,7 @@ class QueueModel:
         return ModelCompletion(reply)
 
 
-def make_harness(*, exporter=None, replies=None, tools=True):
+def make_harness(*, exporter=None, replies=None, tools=True, trace_level="full"):
     registry = CapabilityRegistry()
     if tools:
         registry.register_tool(
@@ -49,6 +49,7 @@ def make_harness(*, exporter=None, replies=None, tools=True):
         answerer=PromptAnswerer(model),
         registry=registry,
         trace_exporter=exporter,
+        trace_level=trace_level,
     )
 
 
@@ -58,6 +59,42 @@ class FailingExporter:
 
 
 class PersistenceTests(unittest.TestCase):
+    def test_filtered_exports_and_failed_phase_metrics(self):
+        for level in ("off", "minimal", "standard"):
+            with self.subTest(level=level), tempfile.TemporaryDirectory() as directory:
+                exporter = JsonFileTraceExporter(directory)
+                result = make_harness(exporter=exporter, trace_level=level).run("PRIVATE_INPUT")
+                self.assertEqual(result.metrics.total_llm_calls, 3)
+                self.assertIn("unavailable", result.report())
+                harness = make_harness(exporter=exporter, trace_level=level, replies=[
+                    '{"steps":[{"kind":"tool","name":"get_data","arguments":{}}]}',
+                    RuntimeError("PRIVATE_ERROR"),
+                ])
+                with self.assertRaises(PhaseExecutionError) as caught:
+                    harness.run("PRIVATE_INPUT")
+                exc = caught.exception
+                self.assertEqual(exc.metrics.status, "failed")
+                self.assertEqual(exc.metrics.total_llm_calls, 2)
+                self.assertEqual(exc.metrics.total_steps, 1)
+                self.assertEqual(exc.metrics.phases[-1].status, "failed")
+                self.assertNotIn("PRIVATE", exc.metrics.report())
+                paths = list(Path(directory).iterdir())
+                if level == "off":
+                    self.assertIsNone(exc.execution_trace)
+                    self.assertEqual(exc.trace, ())
+                    self.assertIsNone(result.metrics.export_duration_ms)
+                    self.assertEqual(paths, [])
+                    continue
+                self.assertGreaterEqual(exc.metrics.export_duration_ms, 0)
+                self.assertGreaterEqual(result.metrics.export_duration_ms, 0)
+                self.assertIsNone(result.execution_trace.summary.export_duration_ms)
+                self.assertEqual(len(paths), 2)
+                for item in (result, exc):
+                    body = (Path(directory) / f"run_{item.run_id}.json").read_text(encoding="utf-8")
+                    self.assertEqual(body, item.execution_trace.to_json())
+                    for sensitive in ("PRIVATE", "重要数据", "Analysis completed", "DOMAIN INSTRUCTIONS"):
+                        self.assertNotIn(sensitive, body)
+
     def test_normal_run_exports_exact_json_and_all_evidence(self):
         with tempfile.TemporaryDirectory() as directory:
             exporter = JsonFileTraceExporter(Path(directory) / "nested" / "trace")
@@ -126,6 +163,7 @@ class PersistenceTests(unittest.TestCase):
             make_harness(exporter=FailingExporter()).run("Complete despite disk")
         exc = caught.exception
         self.assertEqual(exc.run_result.answer, "Analysis completed.")
+        self.assertGreaterEqual(exc.run_result.metrics.export_duration_ms, 0)
         self.assertEqual(exc.run_id, exc.run_result.run_id)
         self.assertIsInstance(exc.__cause__, OSError)
 
@@ -136,6 +174,7 @@ class PersistenceTests(unittest.TestCase):
             ).run("Original error must remain")
         exc = caught.exception
         self.assertIsInstance(exc.trace_export_error, OSError)
+        self.assertGreaterEqual(exc.metrics.export_duration_ms, 0)
         self.assertIsNotNone(exc.execution_trace)
         self.assertIn("trace export also failed", str(exc))
         self.assertIsInstance(exc.__cause__, Exception)

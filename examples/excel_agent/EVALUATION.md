@@ -1,51 +1,19 @@
 # Excel Agent v0.2 — Evaluation record
 
-> Status updated 2026-11-04. Offline execution, historical live observations
-> and known failures are distinguished below. This documentation update made
-> no real-model calls and changed no Core, Domain Prompt or workbook logic.
+> The live observations below come from earlier runs. The source-checkout regressions use offline models.
 
 ## 1. Implementation baseline
 
-The current Example implements free-form English tasks and continuous
-interaction through the existing public TriCall interfaces:
-`CapabilityRegistry`, `TriCallHarness`, `PromptPlanner`, `PromptEvaluator`,
-`PromptAnswerer`, `CompactContextBuilder`, `ContextLimits`, `HarnessConfig`
-and the compatible model adapter.
+[app.py](app.py) builds an `Agent` with the selected workbook session, a `CapabilityRegistry`, a `CompactContextBuilder`, explicit run limits and a prompt for each phase. The CLI supplies either a scripted adapter or a live model.
 
 The host selects workbook paths and authorizes writes. The Domain provides five
 read Tools, two write Skills, operation validation, workbook revisions and
 professional instructions. Each interactive turn starts a fresh Harness run
 with recent user/assistant history while sharing the same `WorkbookSession`.
 
-Earlier Example deliveries were built against the explicit write-opt-in Core.
-The later complete-source acceptance check compared all 29 Core files with the
-uploaded source and found them byte-identical in the wheel. The documentation
-update continues to preserve the application/Core boundary.
-
 ## 2. Offline execution and installation evidence
 
-| Evidence | Tests or checks | Result and scope |
-| --- | --- | --- |
-| Excel Domain/integration suite | 45 tests in `test_excel_agent.py` | Included in the complete passing suite below |
-| Excel free-form/session suite | 11 tests in `test_excel_agent_freeform.py` | Included in the complete passing suite below |
-| Linux / Python 3.12.14 complete source-distribution acceptance | 125 tests, including Core, Retail and Excel | All passed, no skips; tests loaded Core from the installed wheel |
-| Earlier maintainer-supplied Windows full-suite log | 125 tests | All passed; that record does not establish a specific interpreter version |
-| Later Windows / Python 3.10.9 ordinary-install acceptance | Framework resources, public API and independent Retail `replan` | Passed; this was not a full Excel or 125-test run on Python 3.10.9 |
-
-The full Linux acceptance used openpyxl 3.1.5 and defusedxml 0.7.1.
-The Domain's declared dependency ranges remain `openpyxl>=3.1.5,<4` and
-`defusedxml>=0.7.1,<1`.
-
-The original partial delivery environments had 88 tests for v0.1 and 99 for
-v0.2 because 26 older repository tests were not present in those source
-uploads. Those are historical partial-suite counts; the current complete-suite
-record is 125. Earlier documentation's expected total and unverified
-interactive status have been superseded by the evidence recorded here.
-
-See [the test files](../../tests/) and
-[Installation](../../docs/INSTALLATION.md) for the current reproduction path.
-Offline test responses are predetermined; these results measure code behavior
-and integration, not an LLM's semantic accuracy.
+The Windows / Python 3.10.9 checkout passed all 45 [Domain and integration tests](../../tests/test_excel_agent.py) and 11 [free-form and session tests](../../tests/test_excel_agent_freeform.py) with openpyxl 3.1.5 and defusedxml 0.7.1. Predetermined replies exercise the integration. See [Installation](../../docs/INSTALLATION.md#7-verified-environments-and-limits) for the separate wheel and source distribution checks.
 
 ## 3. What the automated tests cover
 
@@ -103,9 +71,7 @@ workbook output, not an Excel calculation-engine run.
 
 ## 5. Historical real-model observations
 
-These are maintainer-supplied run observations summarized in the 2026-11-04
-handoff and reviewed alongside the current implementation. No provider call
-was repeated for this documentation update.
+The maintainer reported these observations on 2026-11-04. They predate the latest framework prompt changes.
 
 | Scenario | Reported observation | Important boundary |
 | --- | --- | --- |
@@ -166,12 +132,7 @@ are distinct evidence.
 
 ### Current decision
 
-Domain Prompts were not changed between these observations. The maintainer
-chose to pause Excel Prompt tuning for this issue and continue framework
-validation. Neither the later success nor Core's passing regression suite
-establishes a semantic fix. This record therefore retains both outcomes and
-does not attribute the failure to English-language capability or add a Core
-business-quality veto.
+The same Excel prompts produced both outcomes. The successful retest did not establish a fix. Further tuning of these prompts is deferred. Keep the original failure and the independent readback as separate observations.
 
 ## 7. State, permission and file-operation boundaries
 
@@ -196,10 +157,7 @@ business-quality veto.
 
 ## 8. Future live evaluation protocol
 
-Further live evaluation is a separate task from the current documentation and
-packaging work. When undertaken, record the provider/model, settings, question,
-authorized files, executed arguments/results, evaluation decisions, saved-file
-receipts, answer, latency and provider-reported usage. Preserve failed trials.
+For each trial, record the provider, model, settings, question, authorized files, actual arguments and results, evaluation decisions, saved-file receipts, answer, latency and reported usage. Preserve failed trials and redact sensitive content before sharing.
 
 A useful order is `inspect`, `find`/`calculate`, `format`/`replace`,
 `formulas`, `sales_report`, `batch_report` and `unsupported`. Check:

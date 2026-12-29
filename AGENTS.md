@@ -1,6 +1,6 @@
 # TriCall Harness — Development Instructions
 
-These instructions apply to coding assistants and contributors working on this independent repository. Read the actual files and contracts; the project has progressed beyond the initial read-only scaffold.
+These instructions apply to coding assistants and contributors. Check the current source and public contracts before making changes.
 
 ## 1. Identity and purpose
 
@@ -24,20 +24,21 @@ Do not claim that TriCall invented Agent Harnesses or has demonstrated universal
 | `capabilities/` | Registry, authorized Catalog, scope and effect filtering |
 | `prompts/` | Packaged framework prompts and composition with Domain instructions |
 | `adapters/` | Optional provider adapter |
-| `examples/retail_inventory/` | Retail v1, fixed synthetic data and Domain rules |
+| `exporters/` | Optional JSON trace persistence |
+| `examples/retail_inventory/` | Retail v1, fixed synthetic data, Domain rules and paired evaluation |
 | `examples/excel_agent/` | Excel v0.2, English tasks, authorized files and process-local interaction |
-| `tests/` | Nine files containing the current 125 offline tests |
+| `tests/` | Offline Core and Example regressions |
 | `docs/` | Architecture, contracts, installation, roadmap and repository guidance |
 | `MANIFEST.in` | Include Examples, fixtures and tests in source distributions |
 
 The term “Core” in design discussion usually refers to the whole `tricall_harness` package. Its `core/` directory is one shared-infrastructure subpackage. Do not restore the former flat modules or move `engine.py` under `core/`. Preserve the package-root and adapter public imports.
 
-Third-party applications may live in their own repositories. `examples/` is a demonstration location, not an installation or application-layout requirement.
+The [single-file template](examples/basic_demo.py) is the starting point for new applications. Keep business prompts, data and functions in the application. Use the [independent installation guide](docs/EXTERNAL_TESTING.md) to check that a new project can use the wheel without importing `examples.*`.
 
 ## 3. Responsibility boundaries
 
 1. Preserve Planner → Python admission → Runtime → Evaluator → optional Python admission/Runtime/Evaluator rounds → Answer.
-2. Retain all three semantic roles in the current implementation. There is no simple-question bypass. Normally completed runs call Planner and Answer once; Evaluator may run repeatedly. Phase failures can interrupt the run.
+2. Keep all three semantic roles, including for simple questions. Default runs use one Planner and Answer call and one Evaluator per execution round. A phase failure or a configured budget can interrupt the run.
 3. Planner interprets intent and proposes existing authorized capabilities. Python allocates trusted step IDs and decides which proposals may execute.
 4. Evaluator assesses actual evidence under Domain instructions, including visible input arguments, history and outcomes. It may propose registered follow-up steps after learning new information; follow-up execution does not necessarily mean the first plan was wrong.
 5. Python Replanner performs admission, deduplication and budget control. It does not call an additional planning model or invent business methods.
@@ -48,9 +49,15 @@ Third-party applications may live in their own repositories. `examples/` is a de
 
 ## 4. Prompts, history and effects: implemented contracts
 
+- `Agent(model=...)` assembles the default phases and inherits `TriCallHarness.run()`. Its function lists declare public read-only handlers. Use `registry=` instead for scoped handlers and writes. Keep the explicit `TriCallHarness` interface for custom phases.
 - `PromptPlanner`, `PromptEvaluator` and `PromptAnswerer` accept `domain_prompt=...`. This keyword-only option preserves the earlier optional positional `context` argument.
-- Framework prompts remain packaged Markdown resources. Domain prompts specialize professional scope and evaluation rules; they do not override Python permissions or phase response contracts.
-- `StepOutcome.arguments` records admitted step inputs. Evaluator receives bounded history and actual input/output evidence.
+- Keep framework prompts as packaged Markdown. Place trusted Domain guidance after the phase and authority reminder. Domain guidance cannot change permissions or response contracts. Test the Planner and Evaluator JSON examples through the real phase parsers. Use examples without invented input values that a model could copy into a live call.
+- Admission snapshots nested input arguments. Each attempt gets a fresh copy. Evaluator receives bounded history and actual evidence, including `StepOutcome.arguments`.
+- Planner, Evaluator and the built-in HTTP adapter reject duplicate JSON keys and non-finite numbers. The adapter preserves valid usage subtotals and flags incomplete reports.
+- Optional JSON wrapper handling and one format retry per built-in Planner or Evaluator invocation preserve strict validation. Corrections count toward call, time and token budgets. Never replay handlers for a format error.
+- `CompactContextBuilder` accepts phase limits and pure per-capability output summaries. Preserve complete host results, mark truncated context and fail closed if a summary cannot be produced or required prompt content cannot fit.
+- Run limits are opt-in and cooperative. Keep completed receipts when a budget stops execution. A token limit requires complete usage. Check [Contracts](docs/CONTRACTS.md) before changing stop reasons.
+- Preserve `result.metrics`, `result.report()` and `PhaseExecutionError.metrics` at all trace levels. `full` is the sensitive compatibility default. `standard` and `minimal` limit retained data. `off` skips events, structured trace and optional export. Trace level never changes evidence sent to phases or returned to the host.
 - `TriCallHarness.run(..., allow_side_effects=False)` disables non-read-only capabilities by default. Write handlers must declare `read_only=False`; do not mislabel them to gain access.
 - A non-public write capability needs both its exact scope in `allowed_scopes` and `allow_side_effects=True`. `public` remains visible under the existing scope semantics, so use a dedicated scope for application writes.
 - Catalog, Admission and Runtime apply the effect gate. Side-effecting calls do not automatically retry. There is no generic rollback, cross-file transaction, identity service or operating-system sandbox.
@@ -80,15 +87,13 @@ Use [Contracts](docs/CONTRACTS.md) for exact signatures, JSON payloads, budgets 
 
 ## 6. Current verification and decisions
 
-The current records distinguish:
+See [Installation](docs/INSTALLATION.md#7-verified-environments-and-limits) for separate source-checkout and packaging verification results. Keep historical records tied to their original environment.
 
-- An earlier user-reported Windows run: all 125 tests passed; its interpreter version was not established by that record.
-- Linux / Python 3.12.14: sdist-to-wheel build, ordinary install, all 125 tests from the repaired sdist, and independent Retail verification passed.
-- Windows / Python 3.10.9: ordinary wheel installation and independent Retail verification/CLI passed. This was not a complete 125-test run on that interpreter.
-- Historical real-model runs covered several Retail and Excel tasks. They are functional observations, not statistical accuracy measurements.
+- Keep historical Retail and Excel observations separate from retests with revised framework prompts. State the model settings and sample size. Score coverage, the Evaluator verdict and the final answer separately.
+- Keep Retail scoring, GGUF decoding constraints and optional local dependencies outside Core. The two-call comparison reuses initial execution, including any Planner repair, and generates a separate answer without evaluations. Keep the strict first attempt distinct. Report failures, missing usage and answer quality separately in [Retail evaluation](examples/retail_inventory/EVALUATION.md).
 - A free-form Excel formula task once used the wrong column and Evaluator incorrectly marked it sufficient. A fresh-session repeat without Prompt changes succeeded. Retain both observations. The user has deferred further Excel Prompt tuning and Core changes for this issue.
 
-The next work is documentation/metadata consistency and deliberate preparation of a reviewed Alpha baseline. Package version `0.1.0a1` does not by itself imply a published release or committed working tree.
+Review the exact Git diff before preparing an Alpha baseline. Package version `0.1.0a1` alone does not identify the tested source or establish a published release.
 
 ## 7. Deferred work
 

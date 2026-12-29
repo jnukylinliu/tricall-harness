@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import inspect
 import json
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Iterable, Sequence
 
@@ -76,7 +77,7 @@ class PythonReplanner:
             seen.add(signature)
             steps.append(PlanStep(
                 step_id=f"step_{next_step_id:04d}", kind=proposed.kind,
-                name=proposed.name, arguments=dict(proposed.arguments),
+                name=proposed.name, arguments=deepcopy(proposed.arguments),
             ))
             next_step_id += 1
         return Admission(tuple(steps), tuple(rejected), next_step_id)

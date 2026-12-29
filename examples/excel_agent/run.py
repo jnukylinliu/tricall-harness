@@ -41,7 +41,7 @@ def result_details(result) -> dict:
                         for x in result.evaluations],
         "phase_events": [x.details for x in result.trace if x.event == "phase_completed"],
         "rejected_steps": [x.details for x in result.trace if x.event == "step_rejected"],
-        "model_tokens_reported": result.usage.total_tokens,
+        "model_tokens_reported": result.usage.total_tokens if result.usage.reported else None,
         "duration_ms": round(result.duration_ms, 2),
     }
 
@@ -99,6 +99,7 @@ def _print_result(result, session: WorkbookSession, *, details: bool, first_rece
     print("Stop reason:", result.stop_reason)
     _print_receipts(session, first_receipt)
     if details:
+        print(result.report())
         print("\nRun details:")
         print(json.dumps(result_details(result), ensure_ascii=False, indent=2))
 
@@ -226,7 +227,7 @@ def main(argv: list[str] | None = None) -> int:
         result = run_agent(question, model, session)
         _print_result(result, session, details=options.details, first_receipt=first_receipt)
         if mode == "scripted":
-            print("\nNOTE: Scripted responses validate wiring only, not Planner/Evaluator model quality. Tokens are reported as zero.")
+            print("\nNOTE: Scripted responses validate the integration. Token usage is unavailable.")
             if case.sufficient and (not case.writes or options.allow_write):
                 execution_ok = bool(result.steps) and all(
                     s.status == "completed" and isinstance(s.output, dict) and s.output.get("ok") is True

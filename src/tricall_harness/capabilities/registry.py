@@ -1,6 +1,7 @@
 """Per-instance registry; no global Tool/Skill business imports."""
 from __future__ import annotations
 
+import inspect
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable
 
@@ -25,6 +26,32 @@ class CapabilityRegistry:
 
     def __init__(self) -> None:
         self._entries: dict[tuple[str, str], RegisteredCapability] = {}
+
+    def _register_public_read(self, kind: StepKind, handler: Callable[..., Any]) -> None:
+        """Build a public read-only catalog entry from an explicitly supplied function."""
+        if (
+            not (inspect.isfunction(handler) or inspect.ismethod(handler))
+            or inspect.iscoroutinefunction(handler)
+            or inspect.isasyncgenfunction(handler)
+            or inspect.isgeneratorfunction(handler)
+        ):
+            raise ContractError(f"{kind} requires a synchronous function or bound method")
+        name = handler.__name__
+        description = inspect.cleandoc(handler.__doc__ or "")
+        if not description:
+            raise ContractError(f"{kind} {name!r} needs a docstring describing its purpose")
+
+        # Expose parameter names, never the values of defaults or annotations.
+        parameters = []
+        for param in inspect.signature(handler).parameters.values():
+            if param.kind == param.POSITIONAL_ONLY and param.default is param.empty:
+                raise ContractError(f"{name!r} requires a positional-only argument: {param.name}")
+            if param.kind in (param.POSITIONAL_OR_KEYWORD, param.KEYWORD_ONLY):
+                suffix = " (optional)" if param.default is not param.empty else ""
+                parameters.append(param.name + suffix)
+        if parameters:
+            description = f"Arguments: {', '.join(parameters)}. {description}"
+        self.register(kind, name, handler, description=description, scope="public", read_only=True)
 
     def register(
         self,

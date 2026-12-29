@@ -3,26 +3,25 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from tricall_harness import (
-    ChatMessage, CompactContextBuilder, ContextLimits, HarnessConfig,
-    PromptPlanner, PromptEvaluator, PromptAnswerer, TriCallHarness,
-)
+from tricall_harness import Agent, ChatMessage, CompactContextBuilder, ContextLimits, HarnessConfig
 
 from .prompts import domain_prompt
 from .registry import build_registry
 from .workbooks import WorkbookSession
 
 
-def build_harness(model, session: WorkbookSession) -> TriCallHarness:
+def build_harness(model, session: WorkbookSession) -> Agent:
     # Evidence budgets are Domain configuration, not Core changes.
     context = CompactContextBuilder(ContextLimits(
         max_description_chars=600, max_chars_per_result=18000,
         max_total_evidence_chars=72000, max_chars_per_arguments=16000,
     ))
-    return TriCallHarness(
-        planner=PromptPlanner(model, context, domain_prompt=domain_prompt("planner", session)),
-        evaluator=PromptEvaluator(model, context, domain_prompt=domain_prompt("evaluator", session)),
-        answerer=PromptAnswerer(model, context, domain_prompt=domain_prompt("answer", session)),
+    return Agent(
+        model=model,
+        context=context,
+        planner_prompt=domain_prompt("planner", session),
+        evaluator_prompt=domain_prompt("evaluator", session),
+        answer_prompt=domain_prompt("answer", session),
         registry=build_registry(session), config=HarnessConfig(max_replans=3, max_steps_per_round=6, max_total_steps=18),
     )
 
